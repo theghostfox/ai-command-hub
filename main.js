@@ -16,6 +16,7 @@ const {
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { pathToFileURL } = require('url');
 const { execFile } = require('child_process');
 
 let autoUpdater = null;
@@ -30,14 +31,14 @@ const DATA_DIR = path.join(app.getPath('appData'), 'AI-Command-Hub-Data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 app.setPath('userData', DATA_DIR);
 
-app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
-
 const APP_VERSION = require('./package.json').version;
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
-// Firefox-UA speziell für Google-Auth: vermeidet Chromium Sec-CH-UA / Electron-Erkennung
+// Firefox-UA NUR auf accounts.google.com (Login-Formular), NICHT auf Nachfolge-/Profilbild-Seiten!
 const FIREFOX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0';
-const GOOGLE_AUTH_RE = /^https:\/\/(accounts\.google\.com|accounts\.youtube\.com|myaccount\.google\.com|gds\.google\.com|consent\.google\.com)/i;
+const GOOGLE_SIGNIN_RE = /^https:\/\/accounts\.google\.com\//i;
+const WEBVIEW_PRELOAD_PATH = path.join(__dirname, 'webview-preload.js');
+const WEBVIEW_PRELOAD_URL = pathToFileURL(WEBVIEW_PRELOAD_PATH).href;
 
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const BRIDGE_DIR = path.join(DATA_DIR, 'ai-bridge-files');
@@ -53,39 +54,6 @@ let isQuitting = false;
 let bridgeWatcher = null;
 let watchDebounce = null;
 let wasVisibleBeforeSnip = true;
-
-// ================= 1b. GOOGLE-LOGIN & ANTI-ELECTRON-DETECTION =================
-function configureSessionAntiDetect(ses) {
-  if (!ses || ses.__antiDetectApplied) return;
-  ses.__antiDetectApplied = true;
-  ses.setUserAgent(CLEAN_UA);
-
-  const major = (process.versions.chrome || '134').split('.')[0];
-  const chromeChUa = `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`;
-  const chromeChUaFull = `"Google Chrome";v="${process.versions.chrome}", "Chromium";v="${process.versions.chrome}", "Not_A Brand";v="24.0.0.0"`;
-
-  ses.webRequest.onBeforeSendHeaders((details, callback) => {
-    const headers = { ...details.requestHeaders };
-    const isGoogleAuth = GOOGLE_AUTH_RE.test(details.url);
-
-    for (const key of Object.keys(headers)) {
-      const lower = key.toLowerCase();
-      if (lower === 'x-requested-with') {
-        delete headers[key];
-      } else if (isGoogleAuth && lower.startsWith('sec-ch-ua')) {
-        // Firefox sendet keine Sec-CH-UA Client-Hints
-        delete headers[key];
-      } else if (!isGoogleAuth && lower === 'sec-ch-ua') {
-        headers[key] = chromeChUa;
-      } else if (!isGoogleAuth && lower === 'sec-ch-ua-full-version-list') {
-        headers[key] = chromeChUaFull;
-      }
-    }
-
-    headers['User-Agent'] = isGoogleAuth ? FIREFOX_UA : CLEAN_UA;
-    callback({ cancel: false, requestHeaders: headers });
-  });
-}
 
 // ================= 2. DEFAULT-KONFIGURATION & MIGRATION =================
 const DEFAULT_SELECTORS = {
@@ -127,6 +95,7 @@ const DEFAULT_CONFIG = {
     screenshotHotkey: 'Ctrl+Shift+S',
     autoSplitOnBroadcast: true,
     autoCheckUpdates: true,
+    disableWebAuthn: true,
     defaultExt: '.md'
   },
   providers: [
@@ -245,6 +214,81 @@ function saveConfigAtomic(cfg, makeBackup = false) {
 }
 
 let currentConfig = loadConfig();
+
+// Chromium-Flags vor app.whenReady setzen
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+if (currentConfig.settings.disableWebAuthn !== false) {
+  // Verhindert den Windows-Sicherheitsdialog "USB-Sicherheitsschlüssel einstecken" bei unsignierter App
+  app.commandLine.appendSwitch('disable-features', 'WebAuthentication');
+} else {
+  app.commandLine.appendSwitch('aihub-allow-webauthn');
+}
+
+// ================= 2b. ANTI-DETECT & POPUP/REDIRECT-ROUTING =================
+function configureSessionAntiDetect(ses) {
+  if (!ses || ses.__antiDetectApplied) return;
+  ses.__antiDetectApplied = true;
+  ses.setUserAgent(CLEAN_UA);
+
+  const major = (process.versions.chrome || '134').split('.')[0];
+  const chromeChUa = `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`;
+  const chromeChUaFull = `"Google Chrome";v="${process.versions.chrome}", "Chromium";v="${process.versions.chrome}", "Not_A Brand";v="24.0.0.0"`;
+
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = { ...details.requestHeaders };
+    const isGoogleSignin = GOOGLE_SIGNIN_RE.test(details.url);
+
+    for (const key of Object.keys(headers)) {
+      const lower = key.toLowerCase();
+      if (lower === 'x-requested-with') {
+        delete headers[key];
+      } else if (isGoogleSignin && lower.startsWith('sec-ch-ua')) {
+        delete headers[key];
+      } else if (!isGoogleSignin && lower === 'sec-ch-ua') {
+        headers[key] = chromeChUa;
+      } else if (!isGoogleSignin && lower === 'sec-ch-ua-full-version-list') {
+        headers[key] = chromeChUaFull;
+      }
+    }
+
+    headers['User-Agent'] = isGoogleSignin ? FIREFOX_UA : CLEAN_UA;
+    callback({ cancel: false, requestHeaders: headers });
+  });
+}
+
+// Domains, die IMMER innerhalb der App (mit gleicher Session/Cookies) statt im externen Browser oeffnen muessen
+function shouldOpenInAppPopup(rawUrl) {
+  if (!rawUrl || rawUrl === 'about:blank' || rawUrl.startsWith('javascript:')) return true;
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.toLowerCase();
+    const allowedSuffixes = [
+      'google.com', 'googleapis.com', 'gstatic.com', 'youtube.com',
+      'openai.com', 'chatgpt.com',
+      'claude.ai', 'anthropic.com',
+      'x.com', 'twitter.com', 'x.ai', 'grok.com',
+      'apple.com', 'icloud.com',
+      'microsoft.com', 'microsoftonline.com', 'live.com',
+      'github.com', 'auth0.com', 'okta.com',
+      'cloudflare.com', 'hcaptcha.com', 'recaptcha.net', 'arkoselabs.com', 'funcaptcha.com',
+      'stripe.com', 'perplexity.ai', 'deepseek.com', 'localhost', '127.0.0.1'
+    ];
+    if (allowedSuffixes.some((s) => host === s || host.endsWith('.' + s))) return true;
+
+    // Auch Custom-Provider-Domains intern erlauben
+    for (const p of currentConfig.providers) {
+      try {
+        const ph = new URL(p.url).hostname.toLowerCase();
+        if (host === ph || host.endsWith('.' + ph)) return true;
+      } catch {}
+    }
+
+    if (/login|signin|auth|oauth|sso|verify|challenge|callback/i.test(rawUrl)) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
 
 // ================= 3. ICON-LOADER MIT FALLBACK =================
 function getAppIcon(size = 16) {
@@ -536,46 +580,31 @@ function createWindow() {
   });
 }
 
+// WICHTIG: Keine setUserAgent-Wechsel mitten in Navigationen (verursachte Haenger bei Redirects!)
+// Stattdessen: saubere HTTP-Header pro Session + konsistentes webview-preload.js + korrekte Popups
 app.on('web-contents-created', (_event, contents) => {
   configureSessionAntiDetect(contents.session);
-
-  const syncUAForUrl = (url) => {
-    if (!url) return;
-    contents.setUserAgent(GOOGLE_AUTH_RE.test(url) ? FIREFOX_UA : CLEAN_UA);
-  };
-
   contents.setUserAgent(CLEAN_UA);
-  contents.on('will-navigate', (_e, url) => syncUAForUrl(url));
-  contents.on('will-redirect', (_e, url) => syncUAForUrl(url));
-  contents.on('did-start-navigation', (_e, url, _inPlace, isMainFrame) => {
-    if (isMainFrame) syncUAForUrl(url);
-  });
-
-  contents.on('did-create-window', (childWin, details) => {
-    if (GOOGLE_AUTH_RE.test(details.url || '')) {
-      childWin.webContents.setUserAgent(FIREFOX_UA);
-    }
-  });
 
   contents.setWindowOpenHandler(({ url }) => {
-    if (
-      GOOGLE_AUTH_RE.test(url) ||
-      url.includes('appleid.apple.com') ||
-      url.includes('auth0.com') ||
-      url.includes('login') ||
-      url.includes('oauth') ||
-      url.includes('x.com/i/flow')
-    ) {
+    if (shouldOpenInAppPopup(url)) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
-          width: 540,
-          height: 720,
+          width: 600,
+          height: 760,
           autoHideMenuBar: true,
-          title: 'Anmeldung'
+          backgroundColor: '#ffffff',
+          webPreferences: {
+            session: contents.session,
+            preload: WEBVIEW_PRELOAD_PATH,
+            contextIsolation: true,
+            nodeIntegration: false
+          }
         }
       };
     }
+
     if (url.startsWith('http://') || url.startsWith('https://')) {
       shell.openExternal(url);
       return { action: 'deny' };
@@ -655,7 +684,9 @@ ipcMain.handle('app:get-info', () => ({
   dataDir: DATA_DIR,
   activeHotkey,
   activeScreenshotHotkey,
-  isPackaged: app.isPackaged
+  isPackaged: app.isPackaged,
+  cleanUA: CLEAN_UA,
+  webviewPreloadUrl: WEBVIEW_PRELOAD_URL
 }));
 
 ipcMain.handle('app:quit', () => {
@@ -663,30 +694,66 @@ ipcMain.handle('app:quit', () => {
   app.quit();
 });
 
-// Dediziertes Top-Level Login-Fenster (teilt Cookies/Partition mit dem Webview)
-ipcMain.handle('auth:open-login-window', (_e, { partition, url }) => {
+// Dediziertes Login-Fenster mit automatischer Ziel-Weiterleitung & Auto-Skip bei Google-Profilbild-Zwischenseite
+ipcMain.handle('auth:open-login-window', (_e, { partition, providerId, providerName, providerUrl }) => {
   return new Promise((resolve) => {
     const targetPartition = partition || 'persist:gemini';
-    const targetUrl = url || 'https://accounts.google.com/';
+    const continueUrl = providerUrl || 'https://gemini.google.com/app';
+    const isGemini = providerId === 'gemini' || /gemini\.google\.com/i.test(continueUrl);
+    const startUrl = isGemini
+      ? `https://accounts.google.com/ServiceLogin?continue=${encodeURIComponent(continueUrl)}`
+      : continueUrl;
+
     configureSessionAntiDetect(session.fromPartition(targetPartition));
 
+    let passedGoogleLogin = false;
+    let resolved = false;
+
     const loginWin = new BrowserWindow({
-      width: 540,
-      height: 740,
+      width: 600,
+      height: 760,
       parent: mainWindow || undefined,
       autoHideMenuBar: true,
-      title: 'Google / Account Login (danach Fenster schließen)',
+      title: `Login: ${providerName || 'Account'} (schließt automatisch nach Erfolg)`,
       icon: getAppIcon(32),
       webPreferences: {
         partition: targetPartition,
+        preload: WEBVIEW_PRELOAD_PATH,
         contextIsolation: true,
         nodeIntegration: false
       }
     });
 
-    loginWin.webContents.setUserAgent(GOOGLE_AUTH_RE.test(targetUrl) ? FIREFOX_UA : CLEAN_UA);
-    loginWin.loadURL(targetUrl, { userAgent: GOOGLE_AUTH_RE.test(targetUrl) ? FIREFOX_UA : CLEAN_UA });
-    loginWin.on('closed', () => resolve({ ok: true }));
+    const finish = (autoClosed = false) => {
+      if (resolved) return;
+      resolved = true;
+      if (!loginWin.isDestroyed()) loginWin.close();
+      resolve({ ok: true, autoClosed });
+    };
+
+    loginWin.webContents.on('did-navigate', (_ev, navUrl) => {
+      if (GOOGLE_SIGNIN_RE.test(navUrl)) {
+        passedGoogleLogin = true;
+        return;
+      }
+      // Google-Nudge-Seiten wie "Profilbild einstellen" / "Daten bestaetigen" (gds.google.com) sofort ueberspringen!
+      if (isGemini && passedGoogleLogin && /^https:\/\/(gds|myaccount)\.google\.com\//i.test(navUrl)) {
+        loginWin.loadURL(continueUrl);
+        return;
+      }
+      // Sobald wir nach erfolgreichem Login wieder auf Gemini sind -> Fenster automatisch schliessen
+      if (isGemini && passedGoogleLogin && /^https:\/\/gemini\.google\.com\//i.test(navUrl)) {
+        setTimeout(() => finish(true), 600);
+      }
+    });
+
+    loginWin.loadURL(startUrl);
+    loginWin.on('closed', () => {
+      if (!resolved) {
+        resolved = true;
+        resolve({ ok: true, autoClosed: false });
+      }
+    });
   });
 });
 
@@ -695,6 +762,7 @@ ipcMain.handle('config:get', () => currentConfig);
 ipcMain.handle('config:save', (_e, newConfig) => {
   const prevHk = currentConfig.settings.globalHotkey;
   const prevSnipHk = currentConfig.settings.screenshotHotkey;
+  const prevWebAuthn = currentConfig.settings.disableWebAuthn;
   currentConfig = migrateConfig(newConfig);
   saveConfigAtomic(currentConfig, false);
   currentConfig.providers.forEach((p) => {
@@ -703,7 +771,13 @@ ipcMain.handle('config:save', (_e, newConfig) => {
   if (prevHk !== currentConfig.settings.globalHotkey || prevSnipHk !== currentConfig.settings.screenshotHotkey) {
     registerHotkeys();
   }
-  return { ok: true, activeHotkey, activeScreenshotHotkey, config: currentConfig };
+  return {
+    ok: true,
+    activeHotkey,
+    activeScreenshotHotkey,
+    restartNeeded: prevWebAuthn !== currentConfig.settings.disableWebAuthn,
+    config: currentConfig
+  };
 });
 
 ipcMain.handle('config:reset-selectors', () => {

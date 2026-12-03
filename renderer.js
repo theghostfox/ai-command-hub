@@ -1,9 +1,11 @@
 let config = null;
+let appInfo = null;
 let primaryId = 'chatgpt';
 let secondaryId = 'claude';
 let splitView = false;
 let currentPreviewArchive = null;
 const webviews = {};
+const currentUrls = {};
 const zoomLevels = {};
 const muteState = {};
 
@@ -36,7 +38,7 @@ function showToast(msg) {
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove('show'), 3000);
+  t._timer = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
 // ================= PII- & CLIPBOARD-REINIGER =================
@@ -64,8 +66,8 @@ function scrubSensitiveText(text) {
 // ================= BOOTSTRAP =================
 async function boot() {
   config = await window.aiHub.getConfig();
-  const info = await window.aiHub.getAppInfo();
-  $('verBadge').textContent = `v${info.version}`;
+  appInfo = await window.aiHub.getAppInfo();
+  $('verBadge').textContent = `v${appInfo.version}`;
   $('scratchpad').value = config.scratchpad || '';
   updateNotesMeta();
 
@@ -128,6 +130,13 @@ function getProvider(id) {
   return config.providers.find((p) => p.id === id) || config.providers[0];
 }
 
+function syncUrlBar() {
+  const url = currentUrls[primaryId] || getProvider(primaryId)?.url || '';
+  if (document.activeElement !== $('urlBar')) {
+    $('urlBar').value = url;
+  }
+}
+
 function syncProvidersUI() {
   const nav = $('aiNav');
   const stage = $('stage');
@@ -151,6 +160,7 @@ function syncProvidersUI() {
     if (!validIds.has(id)) {
       $(`pane-${id}`)?.remove();
       delete webviews[id];
+      delete currentUrls[id];
     }
   });
 
@@ -189,8 +199,8 @@ function syncProvidersUI() {
       pane.id = `pane-${p.id}`;
       pane.innerHTML = `
         <div class="pane-header" id="header-${p.id}">
-          <span>${escapeHtml(p.name)} — ${escapeHtml(p.url)}</span>
-          <span style="cursor:pointer;" data-focus="${escapeHtml(p.id)}">Fokussieren</span>
+          <span id="header-url-${p.id}" class="ellipsis">${escapeHtml(p.name)} — ${escapeHtml(p.url)}</span>
+          <span style="cursor:pointer;margin-left:8px;white-space:nowrap;" data-focus="${escapeHtml(p.id)}">Fokussieren</span>
         </div>
       `;
       pane.querySelector('[data-focus]').addEventListener('click', () => {
@@ -199,9 +209,38 @@ function syncProvidersUI() {
       });
 
       const wv = document.createElement('webview');
-      wv.src = p.url;
-      wv.partition = p.partition;
+      // WICHTIG: partition, useragent & preload VOR src setzen, damit schon der erste Request sauber ist!
+      wv.setAttribute('partition', p.partition);
       wv.setAttribute('allowpopups', '');
+      if (appInfo?.cleanUA) wv.setAttribute('useragent', appInfo.cleanUA);
+      if (appInfo?.webviewPreloadUrl) wv.setAttribute('preload', appInfo.webviewPreloadUrl);
+      wv.src = p.url;
+
+      currentUrls[p.id] = p.url;
+
+      const updateNavUrl = (url) => {
+        if (!url) return;
+        currentUrls[p.id] = url;
+        const hdr = $(`header-url-${p.id}`);
+        if (hdr) hdr.textContent = `${p.name} — ${url}`;
+        if (p.id === primaryId) syncUrlBar();
+
+        // Wenn Gemini nach Login auf der Google-Nudge-Seite ("Profilbild einstellen") landet -> sofort zu Gemini weiter!
+        if (p.id === 'gemini' && /^https:\/\/gds\.google\.com\//i.test(url)) {
+          wv.loadURL(p.url);
+          showToast('Google-Zwischenseite übersprungen → lade Gemini');
+        }
+      };
+
+      wv.addEventListener('did-navigate', (e) => updateNavUrl(e.url));
+      wv.addEventListener('did-navigate-in-page', (e) => updateNavUrl(e.url));
+      wv.addEventListener('did-fail-load', (e) => {
+        // -3 = ERR_ABORTED (harmlos bei Redirects)
+        if (e.isMainFrame && e.errorCode !== -3) {
+          showToast(`${p.name}: Seite konnte nicht geladen werden (${e.errorDescription || e.errorCode})`);
+        }
+      });
+
       pane.appendChild(wv);
       stage.appendChild(pane);
       webviews[p.id] = wv;
@@ -250,9 +289,10 @@ function renderLayout() {
     header.classList.toggle('focused', p.id === primaryId);
   });
 
-  $('activeLabel').textContent = `Aktiv: ${getProvider(primaryId).name}`;
+  $('activeLabel').textContent = getProvider(primaryId).name;
   $('toggleSplitBtn').textContent = splitView ? '◫ Split-View: AN' : '◫ Split-View: AUS';
   $('btnMute').textContent = muteState[primaryId] ? '🔇' : '🔊';
+  syncUrlBar();
 
   if ($('handoffTarget').value === primaryId) {
     const alt = config.providers.find((p) => p.id !== primaryId);
@@ -537,7 +577,7 @@ async function refreshArchiveList() {
   box.innerHTML = '';
 
   if (items.length === 0) {
-    box.innerHTML = `<span style="font-size:11px;color:var(--muted);padding:4px;">${query ? 'Keine Treffer im Archiv.' : 'Noch keine Chats archiviert. Klicke oben auf „💾 Archivieren“.'}</span>`;
+    box.innerHTML = `<span style="font-size:11px;color:var(--muted);padding:4px;">${query ? 'Keine Treffer im Archiv.' : 'Noch keine Chats archiviert. Klicke oben auf „💾“.'}</span>`;
     return;
   }
 
@@ -945,7 +985,7 @@ $('btnNotesToFile').addEventListener('click', async () => {
   showToast(`Gespeichert: ${saved.name}`);
 });
 
-// ================= TOPBAR, BROADCAST & UPDATER BANNER =================
+// ================= TOPBAR, NAVIGATION, BROADCAST & UPDATER =================
 $('btnScreenshotTop').addEventListener('click', () => window.aiHub.startScreenshot());
 $('btnBannerDownload').addEventListener('click', () => window.aiHub.downloadUpdate());
 $('btnBannerInstall').addEventListener('click', () => window.aiHub.installUpdate());
@@ -962,17 +1002,37 @@ $('toggleSplitBtn').addEventListener('click', () => {
 
 $('toggleBridgeBtn').addEventListener('click', () => $('bridgePanel').classList.toggle('hidden'));
 $('btnBack').addEventListener('click', () => { if (webviews[primaryId]?.canGoBack()) webviews[primaryId].goBack(); });
+$('btnForward').addEventListener('click', () => { if (webviews[primaryId]?.canGoForward()) webviews[primaryId].goForward(); });
 $('btnReload').addEventListener('click', () => webviews[primaryId]?.reload());
+$('btnHome').addEventListener('click', () => {
+  const p = getProvider(primaryId);
+  if (p && webviews[primaryId]) {
+    webviews[primaryId].loadURL(p.url);
+    showToast(`Lade ${p.name}-Startseite...`);
+  }
+});
+
+$('urlBar').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    let val = $('urlBar').value.trim();
+    if (!val) return;
+    if (!/^https?:\/\//i.test(val)) val = `https://${val}`;
+    webviews[primaryId]?.loadURL(val);
+    $('urlBar').blur();
+  }
+});
 
 $('btnLoginWin').addEventListener('click', async () => {
   const p = getProvider(primaryId);
-  showToast(`Öffne Google-Login-Fenster für ${p.name}...`);
+  showToast(`Öffne Login-Fenster für ${p.name}...`);
   await window.aiHub.openLoginWindow({
     partition: p.partition,
-    url: 'https://accounts.google.com/'
+    providerId: p.id,
+    providerName: p.name,
+    providerUrl: p.url
   });
   webviews[primaryId]?.loadURL(p.url);
-  showToast(`${p.name} wird mit der neuen Session neu geladen`);
+  showToast(`${p.name} wird mit der aktuellen Session neu geladen`);
 });
 
 function setZoom(delta, reset = false) {
@@ -1061,6 +1121,7 @@ async function openSettingsModal() {
   $('setTray').checked = !!config.settings.minimizeToTray;
   $('setAutoSplit').checked = !!config.settings.autoSplitOnBroadcast;
   $('setAutoUpdate').checked = config.settings.autoCheckUpdates !== false;
+  $('setDisableWebAuthn').checked = config.settings.disableWebAuthn !== false;
   $('setHotkey').value = config.settings.globalHotkey || 'Alt+Space';
   $('setSnipHotkey').value = config.settings.screenshotHotkey || 'Ctrl+Shift+S';
   $('selInputs').value = config.selectors.inputs.join('\n');
@@ -1110,10 +1171,15 @@ $('btnSaveGeneral').addEventListener('click', async () => {
   config.settings.minimizeToTray = $('setTray').checked;
   config.settings.autoSplitOnBroadcast = $('setAutoSplit').checked;
   config.settings.autoCheckUpdates = $('setAutoUpdate').checked;
+  config.settings.disableWebAuthn = $('setDisableWebAuthn').checked;
   config.settings.globalHotkey = $('setHotkey').value.trim() || 'Alt+Space';
   config.settings.screenshotHotkey = $('setSnipHotkey').value.trim() || 'Ctrl+Shift+S';
   const res = await window.aiHub.saveConfig(config);
-  showToast(`Gespeichert (App: ${res.activeHotkey} | Snip: ${res.activeScreenshotHotkey})`);
+  showToast(
+    res.restartNeeded
+      ? 'Gespeichert! Für die Sicherheitsschlüssel-Option App einmal neu starten.'
+      : `Gespeichert (App: ${res.activeHotkey} | Snip: ${res.activeScreenshotHotkey})`
+  );
   openSettingsModal();
 });
 

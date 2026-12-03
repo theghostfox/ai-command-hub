@@ -101,7 +101,7 @@
 
     .stage-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
     .topbar {
-      height: 40px;
+      height: 42px;
       background: var(--panel);
       border-bottom: 1px solid var(--border);
       display: flex;
@@ -111,7 +111,21 @@
       font-size: 12px;
       gap: 8px;
     }
-    .topbar-group { display: flex; align-items: center; gap: 5px; }
+    .topbar-group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .url-bar {
+      flex: 1;
+      min-width: 140px;
+      max-width: 440px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11px;
+      font-family: Consolas, monospace;
+    }
+    .url-bar:focus { color: #fff; border-color: var(--accent); outline: none; }
+
     .webviews-stage { flex: 1; display: flex; position: relative; min-height: 0; background: #000; }
     .pane { display: none; flex: 1; height: 100%; border-right: 1px solid var(--border); }
     .pane.visible { display: flex; flex-direction: column; }
@@ -348,7 +362,7 @@
     <aside class="sidebar">
       <div class="brand">
         <span>⚡ AI Hub</span>
-        <span class="badge" id="verBadge">v3.0.1</span>
+        <span class="badge" id="verBadge">v3.0.2</span>
       </div>
       <div id="aiNav"></div>
       <div class="sidebar-footer">
@@ -365,19 +379,22 @@
     <div class="stage-wrap">
       <div class="topbar">
         <div class="topbar-group">
-          <span id="activeLabel" style="font-weight:600;">Aktiv: ChatGPT</span>
+          <span id="activeLabel" style="font-weight:600;margin-right:4px;">ChatGPT</span>
           <button class="btn btn-small" id="btnBack" title="Zurück">←</button>
+          <button class="btn btn-small" id="btnForward" title="Vorwärts">→</button>
           <button class="btn btn-small" id="btnReload" title="Neu laden">↺</button>
-          <button class="btn btn-small" id="btnLoginWin" title="Google-Login im separaten Fenster öffnen (falls im Tab blockiert)">🔑 Login</button>
-          <button class="btn btn-small" id="btnZoomOut">A-</button>
-          <button class="btn btn-small" id="btnZoomReset">100%</button>
-          <button class="btn btn-small" id="btnZoomIn">A+</button>
-          <button class="btn btn-small" id="btnMute">🔊</button>
+          <button class="btn btn-small" id="btnHome" title="Direkt zur KI-Startseite springen (überspringt Zwischenseiten)">🏠</button>
+          <button class="btn btn-small" id="btnLoginWin" title="Separates Login-Fenster für aktuelle KI öffnen">🔑 Login</button>
         </div>
+        <input type="text" id="urlBar" class="url-bar" placeholder="https://..." title="Aktuelle URL (Enter zum Aufrufen)" />
         <div class="topbar-group">
-          <button class="btn btn-small btn-primary" id="btnScreenshotTop" title="Bildschirmbereich direkt in aktive KI einfügen (Strg+Shift+S)">📸 Screenshot→KI</button>
-          <button class="btn btn-small btn-green" id="btnArchiveTop" title="Aktuellen Chat im lokalen Sucharchiv speichern">💾 Archivieren</button>
-          <button class="btn btn-small" id="btnCopyLast">📋 Letzte</button>
+          <button class="btn btn-small" id="btnZoomOut" title="Verkleinern">A-</button>
+          <button class="btn btn-small" id="btnZoomReset" title="100%">100%</button>
+          <button class="btn btn-small" id="btnZoomIn" title="Vergrößern">A+</button>
+          <button class="btn btn-small" id="btnMute" title="Stumm schalten">🔊</button>
+          <button class="btn btn-small btn-primary" id="btnScreenshotTop" title="Bildschirmbereich direkt in aktive KI einfügen (Strg+Shift+S)">📸</button>
+          <button class="btn btn-small btn-green" id="btnArchiveTop" title="Aktuellen Chat im lokalen Sucharchiv speichern">💾</button>
+          <button class="btn btn-small" id="btnCopyLast" title="Letzte Antwort kopieren">📋</button>
           <button class="btn btn-small btn-warn" id="btnScrubClip" title="E-Mails, IBANs, API-Keys & Tracking-Zeichen aus Zwischenablage entfernen">🛡️</button>
         </div>
       </div>
@@ -550,7 +567,7 @@
         </div>
 
         <div class="card">
-          <h3>🖥️ Verhalten & Globale Hotkeys</h3>
+          <h3>🖥️ Verhalten, Login & Globale Hotkeys</h3>
           <label class="row" style="font-size:12px;">
             <input type="checkbox" id="setTray" style="width:auto;" />
             Beim Schließen ins Windows-Tray minimieren (Chats laufen weiter)
@@ -562,6 +579,10 @@
           <label class="row" style="font-size:12px;">
             <input type="checkbox" id="setAutoUpdate" style="width:auto;" />
             Beim Start automatisch nach GitHub-Updates suchen
+          </label>
+          <label class="row" style="font-size:12px;">
+            <input type="checkbox" id="setDisableWebAuthn" style="width:auto;" />
+            Windows-USB-Sicherheitsschlüssel-Dialog bei Google-Login blockieren (empfohlen)
           </label>
           <div class="row">
             <span style="font-size:12px;white-space:nowrap;">App-Hotkey:</span>
