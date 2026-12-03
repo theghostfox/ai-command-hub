@@ -45,7 +45,8 @@
                                "oneClick":  false,
                                "allowToChangeInstallationDirectory":  true,
                                "createDesktopShortcut":  true,
-                               "createStartMenuShortcut":  true
+                               "createStartMenuShortcut":  true,
+                               "artifactName":  "AI-Command-Hub-Setup-${version}.${ext}"
                            },
                   "publish":  [
                                   {

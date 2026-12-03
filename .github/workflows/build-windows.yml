@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Version (z. B. 3.0.0 - leer lassen fuer package.json)'
+        description: 'Version (z. B. 3.0.1 - leer lassen fuer package.json)'
         required: false
         default: ''
 
@@ -26,23 +26,65 @@ jobs:
         with:
           node-version: 22
 
-      - name: GitHub-Repo & Version automatisch in package.json eintragen
+      - name: GitHub-Repo & Version synchronisieren
         shell: pwsh
         run: |
           $pkg = Get-Content package.json -Raw | ConvertFrom-Json
           $pkg.build.publish[0].owner = "${{ github.repository_owner }}"
           $pkg.build.publish[0].repo = "${{ github.event.repository.name }}"
           if ("${{ github.ref_type }}" -eq "tag") {
-            $pkg.version = "${{ github.ref_name }}".TrimStart("v")
+            $ver = "${{ github.ref_name }}".TrimStart("v")
+            $pkg.version = $ver
           } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
-            $pkg.version = "${{ github.event.inputs.release_version }}".TrimStart("v")
+            $ver = "${{ github.event.inputs.release_version }}".TrimStart("v")
+            $pkg.version = $ver
+          } else {
+            $ver = $pkg.version
           }
-          $pkg | ConvertTo-Json -Depth 10 | Set-Content package.json -Encoding UTF8
+          [System.IO.File]::WriteAllText("$PWD\package.json", ($pkg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding $false))
+          "APP_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Abhaengigkeiten installieren
         run: npm install
 
-      - name: Windows .exe & latest.yml bauen und als Release veroeffentlichen
+      - name: Release vorab einmalig anlegen (verhindert Race Condition)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$env:APP_VERSION" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "AI Command Hub $tag" --notes "Windows-Installer inkl. Auto-Update ($tag)"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Windows .exe, .blockmap & latest.yml auf GitHub bauen
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx electron-builder --win --publish always
+
+      - name: Alle Release-Dateien verifizieren & vollstaendig hochladen
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$env:APP_VERSION" }
+          $files = @(Get-ChildItem dist -File | Where-Object { $_.Name -match '\.(exe|blockmap|yml)$' } | ForEach-Object { $_.FullName })
+
+          Write-Host "Gebaute Release-Dateien:"
+          $files | ForEach-Object { Write-Host " - $_" }
+
+          if (-not ($files | Where-Object { $_ -match '\.exe$' })) {
+            Write-Error "Keine .exe im Ordner dist gefunden!"
+            exit 1
+          }
+          if (-not ($files | Where-Object { $_ -match 'latest\.yml$' })) {
+            Write-Error "latest.yml fehlt im Ordner dist!"
+            exit 1
+          }
+
+          gh release upload $tag $files --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
