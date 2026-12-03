@@ -35,6 +35,9 @@ app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 const APP_VERSION = require('./package.json').version;
 const SCHEMA_VERSION = 3;
 const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
+// Firefox-UA speziell für Google-Auth: vermeidet Chromium Sec-CH-UA / Electron-Erkennung
+const FIREFOX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0';
+const GOOGLE_AUTH_RE = /^https:\/\/(accounts\.google\.com|accounts\.youtube\.com|myaccount\.google\.com|gds\.google\.com|consent\.google\.com)/i;
 
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const BRIDGE_DIR = path.join(DATA_DIR, 'ai-bridge-files');
@@ -50,6 +53,39 @@ let isQuitting = false;
 let bridgeWatcher = null;
 let watchDebounce = null;
 let wasVisibleBeforeSnip = true;
+
+// ================= 1b. GOOGLE-LOGIN & ANTI-ELECTRON-DETECTION =================
+function configureSessionAntiDetect(ses) {
+  if (!ses || ses.__antiDetectApplied) return;
+  ses.__antiDetectApplied = true;
+  ses.setUserAgent(CLEAN_UA);
+
+  const major = (process.versions.chrome || '134').split('.')[0];
+  const chromeChUa = `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`;
+  const chromeChUaFull = `"Google Chrome";v="${process.versions.chrome}", "Chromium";v="${process.versions.chrome}", "Not_A Brand";v="24.0.0.0"`;
+
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = { ...details.requestHeaders };
+    const isGoogleAuth = GOOGLE_AUTH_RE.test(details.url);
+
+    for (const key of Object.keys(headers)) {
+      const lower = key.toLowerCase();
+      if (lower === 'x-requested-with') {
+        delete headers[key];
+      } else if (isGoogleAuth && lower.startsWith('sec-ch-ua')) {
+        // Firefox sendet keine Sec-CH-UA Client-Hints
+        delete headers[key];
+      } else if (!isGoogleAuth && lower === 'sec-ch-ua') {
+        headers[key] = chromeChUa;
+      } else if (!isGoogleAuth && lower === 'sec-ch-ua-full-version-list') {
+        headers[key] = chromeChUaFull;
+      }
+    }
+
+    headers['User-Agent'] = isGoogleAuth ? FIREFOX_UA : CLEAN_UA;
+    callback({ cancel: false, requestHeaders: headers });
+  });
+}
 
 // ================= 2. DEFAULT-KONFIGURATION & MIGRATION =================
 const DEFAULT_SELECTORS = {
@@ -501,12 +537,29 @@ function createWindow() {
 }
 
 app.on('web-contents-created', (_event, contents) => {
+  configureSessionAntiDetect(contents.session);
+
+  const syncUAForUrl = (url) => {
+    if (!url) return;
+    contents.setUserAgent(GOOGLE_AUTH_RE.test(url) ? FIREFOX_UA : CLEAN_UA);
+  };
+
   contents.setUserAgent(CLEAN_UA);
-  if (contents.session) contents.session.setUserAgent(CLEAN_UA);
+  contents.on('will-navigate', (_e, url) => syncUAForUrl(url));
+  contents.on('will-redirect', (_e, url) => syncUAForUrl(url));
+  contents.on('did-start-navigation', (_e, url, _inPlace, isMainFrame) => {
+    if (isMainFrame) syncUAForUrl(url);
+  });
+
+  contents.on('did-create-window', (childWin, details) => {
+    if (GOOGLE_AUTH_RE.test(details.url || '')) {
+      childWin.webContents.setUserAgent(FIREFOX_UA);
+    }
+  });
 
   contents.setWindowOpenHandler(({ url }) => {
     if (
-      url.includes('accounts.google.com') ||
+      GOOGLE_AUTH_RE.test(url) ||
       url.includes('appleid.apple.com') ||
       url.includes('auth0.com') ||
       url.includes('login') ||
@@ -515,7 +568,12 @@ app.on('web-contents-created', (_event, contents) => {
     ) {
       return {
         action: 'allow',
-        overrideBrowserWindowOptions: { width: 520, height: 700, autoHideMenuBar: true }
+        overrideBrowserWindowOptions: {
+          width: 540,
+          height: 720,
+          autoHideMenuBar: true,
+          title: 'Anmeldung'
+        }
       };
     }
     if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -527,8 +585,9 @@ app.on('web-contents-created', (_event, contents) => {
 });
 
 app.whenReady().then(() => {
+  configureSessionAntiDetect(session.defaultSession);
   currentConfig.providers.forEach((p) => {
-    session.fromPartition(p.partition).setUserAgent(CLEAN_UA);
+    configureSessionAntiDetect(session.fromPartition(p.partition));
   });
   createWindow();
   setupTray();
@@ -604,6 +663,33 @@ ipcMain.handle('app:quit', () => {
   app.quit();
 });
 
+// Dediziertes Top-Level Login-Fenster (teilt Cookies/Partition mit dem Webview)
+ipcMain.handle('auth:open-login-window', (_e, { partition, url }) => {
+  return new Promise((resolve) => {
+    const targetPartition = partition || 'persist:gemini';
+    const targetUrl = url || 'https://accounts.google.com/';
+    configureSessionAntiDetect(session.fromPartition(targetPartition));
+
+    const loginWin = new BrowserWindow({
+      width: 540,
+      height: 740,
+      parent: mainWindow || undefined,
+      autoHideMenuBar: true,
+      title: 'Google / Account Login (danach Fenster schließen)',
+      icon: getAppIcon(32),
+      webPreferences: {
+        partition: targetPartition,
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    });
+
+    loginWin.webContents.setUserAgent(GOOGLE_AUTH_RE.test(targetUrl) ? FIREFOX_UA : CLEAN_UA);
+    loginWin.loadURL(targetUrl, { userAgent: GOOGLE_AUTH_RE.test(targetUrl) ? FIREFOX_UA : CLEAN_UA });
+    loginWin.on('closed', () => resolve({ ok: true }));
+  });
+});
+
 ipcMain.handle('config:get', () => currentConfig);
 
 ipcMain.handle('config:save', (_e, newConfig) => {
@@ -611,6 +697,9 @@ ipcMain.handle('config:save', (_e, newConfig) => {
   const prevSnipHk = currentConfig.settings.screenshotHotkey;
   currentConfig = migrateConfig(newConfig);
   saveConfigAtomic(currentConfig, false);
+  currentConfig.providers.forEach((p) => {
+    configureSessionAntiDetect(session.fromPartition(p.partition));
+  });
   if (prevHk !== currentConfig.settings.globalHotkey || prevSnipHk !== currentConfig.settings.screenshotHotkey) {
     registerHotkeys();
   }

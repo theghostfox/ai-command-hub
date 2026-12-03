@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('aiHub', {
   getAppInfo: () => ipcRenderer.invoke('app:get-info'),
   quitApp: () => ipcRenderer.invoke('app:quit'),
+  openLoginWindow: (payload) => ipcRenderer.invoke('auth:open-login-window', payload),
 
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),

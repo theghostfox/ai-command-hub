@@ -28,7 +28,6 @@
       overflow: hidden;
     }
 
-    /* Update-Banner */
     .update-banner {
       display: none;
       background: linear-gradient(90deg, #312e81, #4f46e5);
@@ -44,7 +43,6 @@
 
     .workspace { flex: 1; display: flex; min-height: 0; }
 
-    /* Linke Sidebar */
     .sidebar {
       width: 176px;
       background: var(--panel);
@@ -101,7 +99,6 @@
       border-top: 1px solid var(--border);
     }
 
-    /* Hauptbereich */
     .stage-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
     .topbar {
       height: 40px;
@@ -132,7 +129,6 @@
     .pane-header.focused { color: #fff; border-bottom-color: var(--accent); }
     webview { flex: 1; width: 100%; height: 100%; border: none; }
 
-    /* Rechte Bridge-Sidebar (5 Tabs) */
     .bridge {
       width: 356px;
       background: var(--panel);
@@ -180,7 +176,6 @@
     }
     .card h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
 
-    /* Buttons, Inputs, Chips */
     .btn {
       padding: 6px 10px;
       border-radius: 7px;
@@ -258,7 +253,6 @@
     .item-meta { font-size: 10px; color: var(--muted); display: flex; justify-content: space-between; }
     .item-snippet { font-size: 11px; color: #b7bfd4; line-height: 1.35; }
 
-    /* Broadcast-Leiste unten */
     .broadcast-bar {
       background: var(--panel);
       border-top: 1px solid var(--border);
@@ -272,7 +266,6 @@
     .broadcast-input { flex: 1; height: 38px; resize: none; }
     .meta-pill { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 
-    /* Modals */
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -342,7 +335,6 @@
   </style>
 </head>
 <body>
-  <!-- Auto-Update Banner -->
   <div class="update-banner" id="updateBanner">
     <span id="updateBannerText">Neues Update verfügbar!</span>
     <div class="row">
@@ -353,11 +345,10 @@
   </div>
 
   <div class="workspace">
-    <!-- Linke Navigation -->
     <aside class="sidebar">
       <div class="brand">
         <span>⚡ AI Hub</span>
-        <span class="badge" id="verBadge">v3.0</span>
+        <span class="badge" id="verBadge">v3.0.1</span>
       </div>
       <div id="aiNav"></div>
       <div class="sidebar-footer">
@@ -371,13 +362,13 @@
       </div>
     </aside>
 
-    <!-- Hauptbereich -->
     <div class="stage-wrap">
       <div class="topbar">
         <div class="topbar-group">
           <span id="activeLabel" style="font-weight:600;">Aktiv: ChatGPT</span>
           <button class="btn btn-small" id="btnBack" title="Zurück">←</button>
           <button class="btn btn-small" id="btnReload" title="Neu laden">↺</button>
+          <button class="btn btn-small" id="btnLoginWin" title="Google-Login im separaten Fenster öffnen (falls im Tab blockiert)">🔑 Login</button>
           <button class="btn btn-small" id="btnZoomOut">A-</button>
           <button class="btn btn-small" id="btnZoomReset">100%</button>
           <button class="btn btn-small" id="btnZoomIn">A+</button>
@@ -393,7 +384,6 @@
       <div class="webviews-stage" id="stage"></div>
     </div>
 
-    <!-- Rechte Bridge-Sidebar -->
     <aside class="bridge" id="bridgePanel">
       <div class="bridge-tabs">
         <button class="tab-btn active" data-tab="handoff">🔄 Handoff</button>
@@ -403,7 +393,6 @@
         <button class="tab-btn" data-tab="notes">📝 Notizen</button>
       </div>
 
-      <!-- TAB 1: HANDOFF & CODE -->
       <div class="tab-pane active" id="tab-handoff">
         <div class="card">
           <h3>🔄 1-Click Handoff</h3>
@@ -428,7 +417,6 @@
         </div>
       </div>
 
-      <!-- TAB 2: CHAT-ARCHIV (VOLLTEXTSUCHE) -->
       <div class="tab-pane" id="tab-archive">
         <div class="card">
           <div class="row" style="justify-content:space-between;">
@@ -449,7 +437,6 @@
         <div class="list-box" id="archiveList"></div>
       </div>
 
-      <!-- TAB 3: PROMPT-BIBLIOTHEK -->
       <div class="tab-pane" id="tab-prompts">
         <div class="card">
           <h3>➕ Neuer Prompt</h3>
@@ -460,7 +447,6 @@
         <div class="list-box" id="promptList"></div>
       </div>
 
-      <!-- TAB 4: DATEI-BRIDGE -->
       <div class="tab-pane" id="tab-files">
         <div class="card">
           <h3>📄 Text → Datei (Drag to AI)</h3>
@@ -495,7 +481,6 @@
         </div>
       </div>
 
-      <!-- TAB 5: SCRATCHPAD -->
       <div class="tab-pane" id="tab-notes">
         <div class="card" style="flex:1;">
           <div class="row" style="justify-content:space-between;">
@@ -516,7 +501,6 @@
     </aside>
   </div>
 
-  <!-- Multi-Send Broadcast Leiste -->
   <div class="broadcast-bar">
     <div class="broadcast-targets" id="broadcastTargets"></div>
     <textarea id="broadcastInput" class="broadcast-input" placeholder="Multi-Prompt an angehakte KIs (Strg+Enter)..."></textarea>
@@ -525,7 +509,6 @@
     <button class="btn btn-primary" id="btnBroadcast">➤ Senden</button>
   </div>
 
-  <!-- MODAL: ARCHIV-VORSCHAU -->
   <div class="modal-backdrop" id="archiveModal">
     <div class="modal">
       <div class="modal-head">
@@ -545,7 +528,6 @@
     </div>
   </div>
 
-  <!-- MODAL: EINSTELLUNGEN, AUTO-UPDATER & BACKUP -->
   <div class="modal-backdrop" id="settingsModal">
     <div class="modal">
       <div class="modal-head">

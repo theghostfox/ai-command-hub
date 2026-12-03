@@ -964,6 +964,17 @@ $('toggleBridgeBtn').addEventListener('click', () => $('bridgePanel').classList.
 $('btnBack').addEventListener('click', () => { if (webviews[primaryId]?.canGoBack()) webviews[primaryId].goBack(); });
 $('btnReload').addEventListener('click', () => webviews[primaryId]?.reload());
 
+$('btnLoginWin').addEventListener('click', async () => {
+  const p = getProvider(primaryId);
+  showToast(`Öffne Google-Login-Fenster für ${p.name}...`);
+  await window.aiHub.openLoginWindow({
+    partition: p.partition,
+    url: 'https://accounts.google.com/'
+  });
+  webviews[primaryId]?.loadURL(p.url);
+  showToast(`${p.name} wird mit der neuen Session neu geladen`);
+});
+
 function setZoom(delta, reset = false) {
   const next = reset ? 1.0 : Math.min(1.6, Math.max(0.6, (zoomLevels[primaryId] || 1.0) + delta));
   zoomLevels[primaryId] = next;
