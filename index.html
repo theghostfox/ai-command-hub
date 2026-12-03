@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI Command Hub v3</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #161922;
+      --panel-2: #1e2230;
+      --border: #2a2f42;
+      --text: #e6e8ef;
+      --muted: #8b93a7;
+      --accent: #6366f1;
+      --accent-hover: #4f46e5;
+      --green: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* Update-Banner */
+    .update-banner {
+      display: none;
+      background: linear-gradient(90deg, #312e81, #4f46e5);
+      color: #fff;
+      padding: 6px 14px;
+      font-size: 12px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 1px solid #818cf8;
+    }
+    .update-banner.show { display: flex; }
+
+    .workspace { flex: 1; display: flex; min-height: 0; }
+
+    /* Linke Sidebar */
+    .sidebar {
+      width: 176px;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 10px 8px;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 13px;
+      padding: 4px 8px 10px;
+      color: #fff;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .badge {
+      font-size: 10px;
+      background: rgba(99, 102, 241, 0.25);
+      color: #a5b4fc;
+      padding: 2px 6px;
+      border-radius: 99px;
+    }
+    #aiNav { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+    .ai-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 9px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      cursor: pointer;
+      font-size: 12.5px;
+      text-align: left;
+      transition: 0.12s;
+    }
+    .ai-btn:hover { background: var(--panel-2); }
+    .ai-btn.active { background: rgba(99, 102, 241, 0.18); border-color: var(--accent); font-weight: 600; }
+    .ai-btn.secondary { background: rgba(16, 185, 129, 0.14); border-color: var(--green); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 7px; }
+    .shortcut-hint { font-size: 10px; color: var(--muted); }
+    .sidebar-footer {
+      margin-top: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Hauptbereich */
+    .stage-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .topbar {
+      height: 40px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-size: 12px;
+      gap: 8px;
+    }
+    .topbar-group { display: flex; align-items: center; gap: 5px; }
+    .webviews-stage { flex: 1; display: flex; position: relative; min-height: 0; background: #000; }
+    .pane { display: none; flex: 1; height: 100%; border-right: 1px solid var(--border); }
+    .pane.visible { display: flex; flex-direction: column; }
+    .pane-header {
+      height: 25px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .pane-header.focused { color: #fff; border-bottom-color: var(--accent); }
+    webview { flex: 1; width: 100%; height: 100%; border: none; }
+
+    /* Rechte Bridge-Sidebar (5 Tabs) */
+    .bridge {
+      width: 356px;
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .bridge.hidden { display: none; }
+    .bridge-tabs {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg);
+    }
+    .tab-btn {
+      padding: 9px 2px;
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--muted);
+      font-size: 10.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab-btn.active { color: #fff; border-bottom-color: var(--accent); background: var(--panel); font-weight: 600; }
+    .tab-pane {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      padding: 10px;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    .tab-pane.active { display: flex; }
+
+    .card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .card h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+
+    /* Buttons, Inputs, Chips */
+    .btn {
+      padding: 6px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: #252a3a;
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+      transition: 0.12s;
+    }
+    .btn:hover { background: #31384f; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-green { background: rgba(16, 185, 129, 0.18); border-color: var(--green); color: #6ee7b7; font-weight: 600; }
+    .btn-warn { background: rgba(245, 158, 11, 0.16); border-color: var(--warn); color: #fcd34d; }
+    .btn-danger { background: rgba(239, 68, 68, 0.16); border-color: var(--danger); color: #fca5a5; }
+    .btn-small { padding: 3px 7px; font-size: 11px; }
+    .row { display: flex; gap: 6px; align-items: center; }
+
+    input[type="text"], input[type="url"], select, textarea {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12px;
+      width: 100%;
+      font-family: inherit;
+    }
+    .dropzone {
+      border: 1.5px dashed var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      text-align: center;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .dropzone.dragover { border-color: var(--accent); background: rgba(99, 102, 241, 0.12); color: #fff; }
+    .list-box { display: flex; flex-direction: column; gap: 6px; }
+    .chip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      gap: 6px;
+    }
+    .chip.draggable { cursor: grab; }
+    .chip:hover { border-color: var(--accent); }
+    .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .code-preview {
+      font-family: Consolas, monospace;
+      font-size: 10.5px;
+      color: #a5b4fc;
+      background: #0b0d12;
+      padding: 6px;
+      border-radius: 5px;
+      max-height: 76px;
+      overflow: hidden;
+      white-space: pre-wrap;
+    }
+    .item-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .item-title { font-size: 12px; font-weight: 600; color: #fff; }
+    .item-meta { font-size: 10px; color: var(--muted); display: flex; justify-content: space-between; }
+    .item-snippet { font-size: 11px; color: #b7bfd4; line-height: 1.35; }
+
+    /* Broadcast-Leiste unten */
+    .broadcast-bar {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .broadcast-targets { display: flex; gap: 7px; font-size: 11.5px; flex-wrap: wrap; max-width: 300px; }
+    .broadcast-targets label { display: flex; align-items: center; gap: 3px; cursor: pointer; }
+    .broadcast-input { flex: 1; height: 38px; resize: none; }
+    .meta-pill { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 9000;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 720px;
+      max-width: 94vw;
+      max-height: 88vh;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+    }
+    .modal-body {
+      padding: 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .archive-viewer {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      white-space: pre-wrap;
+      line-height: 1.45;
+      max-height: 54vh;
+      overflow-y: auto;
+      user-select: text;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 62px;
+      right: 18px;
+      background: #1f2937;
+      border: 1px solid var(--accent);
+      color: #fff;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: 0.2s;
+      z-index: 9999;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <!-- Auto-Update Banner -->
+  <div class="update-banner" id="updateBanner">
+    <span id="updateBannerText">Neues Update verfügbar!</span>
+    <div class="row">
+      <button class="btn btn-small" id="btnBannerDownload" style="display:none;">⬇️ Herunterladen</button>
+      <button class="btn btn-small btn-green" id="btnBannerInstall" style="display:none;">🔄 Backup & Neustart</button>
+      <button class="btn btn-small" id="btnBannerClose">✕</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <!-- Linke Navigation -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span>⚡ AI Hub</span>
+        <span class="badge" id="verBadge">v3.0</span>
+      </div>
+      <div id="aiNav"></div>
+      <div class="sidebar-footer">
+        <button class="btn" id="toggleSplitBtn">◫ Split-View: AUS</button>
+        <button class="btn" id="toggleBridgeBtn">🧰 Bridge (Strg+B)</button>
+        <button class="btn" id="btnOpenSettings">⚙️ Update & Backup</button>
+        <div style="font-size:10px;color:var(--muted);padding:2px 4px;line-height:1.35;">
+          Rechtsklick = Split-Spalte<br/>
+          Strg+Shift+S = Screenshot→KI
+        </div>
+      </div>
+    </aside>
+
+    <!-- Hauptbereich -->
+    <div class="stage-wrap">
+      <div class="topbar">
+        <div class="topbar-group">
+          <span id="activeLabel" style="font-weight:600;">Aktiv: ChatGPT</span>
+          <button class="btn btn-small" id="btnBack" title="Zurück">←</button>
+          <button class="btn btn-small" id="btnReload" title="Neu laden">↺</button>
+          <button class="btn btn-small" id="btnZoomOut">A-</button>
+          <button class="btn btn-small" id="btnZoomReset">100%</button>
+          <button class="btn btn-small" id="btnZoomIn">A+</button>
+          <button class="btn btn-small" id="btnMute">🔊</button>
+        </div>
+        <div class="topbar-group">
+          <button class="btn btn-small btn-primary" id="btnScreenshotTop" title="Bildschirmbereich direkt in aktive KI einfügen (Strg+Shift+S)">📸 Screenshot→KI</button>
+          <button class="btn btn-small btn-green" id="btnArchiveTop" title="Aktuellen Chat im lokalen Sucharchiv speichern">💾 Archivieren</button>
+          <button class="btn btn-small" id="btnCopyLast">📋 Letzte</button>
+          <button class="btn btn-small btn-warn" id="btnScrubClip" title="E-Mails, IBANs, API-Keys & Tracking-Zeichen aus Zwischenablage entfernen">🛡️</button>
+        </div>
+      </div>
+      <div class="webviews-stage" id="stage"></div>
+    </div>
+
+    <!-- Rechte Bridge-Sidebar -->
+    <aside class="bridge" id="bridgePanel">
+      <div class="bridge-tabs">
+        <button class="tab-btn active" data-tab="handoff">🔄 Handoff</button>
+        <button class="tab-btn" data-tab="archive">📚 Archiv</button>
+        <button class="tab-btn" data-tab="prompts">⚡ Prompts</button>
+        <button class="tab-btn" data-tab="files">📁 Dateien</button>
+        <button class="tab-btn" data-tab="notes">📝 Notizen</button>
+      </div>
+
+      <!-- TAB 1: HANDOFF & CODE -->
+      <div class="tab-pane active" id="tab-handoff">
+        <div class="card">
+          <h3>🔄 1-Click Handoff</h3>
+          <button class="btn btn-primary" id="btnRequestSummary">1. Handoff-Summary anfordern</button>
+          <div class="row">
+            <span style="font-size:11px;color:var(--muted);white-space:nowrap;">Ziel-KI:</span>
+            <select id="handoffTarget"></select>
+          </div>
+          <button class="btn" id="btnSendHandoff">2. Antwort → Ziel-KI übergeben</button>
+          <button class="btn" id="btnSecondOpinion">🧐 Second Opinion (kritisch prüfen)</button>
+          <button class="btn" id="btnSynthesize">🧠 Synthese (Split-KIs → Ziel-KI)</button>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h3>💻 Code-Blöcke aus letzter Antwort</h3>
+            <button class="btn btn-small" id="btnScanCode">Scannen</button>
+          </div>
+          <div class="list-box" id="codeBlockList">
+            <span style="font-size:11px;color:var(--muted);">„Scannen“ liest alle Code-Blöcke aus und macht sie 1-Klick-speicherbar.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: CHAT-ARCHIV (VOLLTEXTSUCHE) -->
+      <div class="tab-pane" id="tab-archive">
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h3>📚 Lokales Chat-Archiv</h3>
+            <button class="btn btn-small" id="btnOpenArchiveDir">Ordner</button>
+          </div>
+          <div class="row">
+            <input type="text" id="archiveTitleInput" placeholder="Optionaler Titel für aktuellen Chat..." />
+            <button class="btn btn-green btn-small" id="btnSaveArchive">💾</button>
+          </div>
+          <div class="row">
+            <input type="text" id="archiveSearchInput" placeholder="🔍 Volltextsuche über alle KIs..." />
+            <select id="archiveFilterProvider" style="width:105px;">
+              <option value="all">Alle KIs</option>
+            </select>
+          </div>
+        </div>
+        <div class="list-box" id="archiveList"></div>
+      </div>
+
+      <!-- TAB 3: PROMPT-BIBLIOTHEK -->
+      <div class="tab-pane" id="tab-prompts">
+        <div class="card">
+          <h3>➕ Neuer Prompt</h3>
+          <input type="text" id="newPromptTitle" placeholder="Titel (z. B. Buch-Metadaten JSON)" />
+          <textarea id="newPromptBody" rows="3" placeholder="Prompt-Text... Platzhalter: {{selection}} oder {{clipboard}}"></textarea>
+          <button class="btn btn-primary" id="btnAddPrompt">Prompt speichern</button>
+        </div>
+        <div class="list-box" id="promptList"></div>
+      </div>
+
+      <!-- TAB 4: DATEI-BRIDGE -->
+      <div class="tab-pane" id="tab-files">
+        <div class="card">
+          <h3>📄 Text → Datei (Drag to AI)</h3>
+          <div class="row">
+            <input type="text" id="fileNameInput" placeholder="Dateiname (optional)" />
+            <select id="fileExtSelect" style="width:76px;">
+              <option value=".md">.md</option>
+              <option value=".txt">.txt</option>
+              <option value=".py">.py</option>
+              <option value=".json">.json</option>
+              <option value=".js">.js</option>
+              <option value=".kt">.kt</option>
+              <option value=".html">.html</option>
+            </select>
+          </div>
+          <div class="row">
+            <button class="btn" style="flex:1;" id="btnReplyToFile">Antwort → Datei</button>
+            <button class="btn" style="flex:1;" id="btnClipToFile">Clipboard → Datei</button>
+          </div>
+        </div>
+
+        <div class="card" style="flex:1;">
+          <div class="row" style="justify-content:space-between;">
+            <h3>📁 Live-Ablage (inkl. Screenshots)</h3>
+            <button class="btn btn-small" id="btnOpenFolder">Ordner</button>
+          </div>
+          <div class="dropzone" id="dropzone">
+            Lokale Dateien hierher ziehen<br/>
+            <span style="font-size:10px;">(Chips unten direkt in eine KI ziehen = Upload)</span>
+          </div>
+          <div class="list-box" id="fileList"></div>
+        </div>
+      </div>
+
+      <!-- TAB 5: SCRATCHPAD -->
+      <div class="tab-pane" id="tab-notes">
+        <div class="card" style="flex:1;">
+          <div class="row" style="justify-content:space-between;">
+            <h3>📝 Persistentes Scratchpad</h3>
+            <span class="meta-pill" id="notesMeta">0 Zeichen · ~0 Tok</span>
+          </div>
+          <textarea id="scratchpad" style="flex:1;min-height:260px;resize:none;" placeholder="Bausteine aus mehreren KIs sammeln..."></textarea>
+          <div class="row">
+            <button class="btn btn-small" style="flex:1;" id="btnAppendReply">+ Letzte Antwort</button>
+            <button class="btn btn-small btn-warn" id="btnScrubNotes">🛡️ PII säubern</button>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-small" style="flex:1;" id="btnNotesToAI">→ In aktive KI</button>
+            <button class="btn btn-small" style="flex:1;" id="btnNotesToFile">→ Als Datei</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Multi-Send Broadcast Leiste -->
+  <div class="broadcast-bar">
+    <div class="broadcast-targets" id="broadcastTargets"></div>
+    <textarea id="broadcastInput" class="broadcast-input" placeholder="Multi-Prompt an angehakte KIs (Strg+Enter)..."></textarea>
+    <span class="meta-pill" id="broadcastMeta">~0 Tok</span>
+    <button class="btn btn-warn btn-small" id="btnScrubBroadcast" title="Sensible Daten vor dem Senden anonymisieren">🛡️</button>
+    <button class="btn btn-primary" id="btnBroadcast">➤ Senden</button>
+  </div>
+
+  <!-- MODAL: ARCHIV-VORSCHAU -->
+  <div class="modal-backdrop" id="archiveModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span id="archiveModalTitle">Archivierter Chat</span>
+        <button class="btn btn-small" id="btnCloseArchiveModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="archiveModalMeta" style="font-size:11px;color:var(--muted);"></div>
+        <div class="archive-viewer" id="archiveModalBody"></div>
+        <div class="row" style="flex-wrap:wrap;">
+          <button class="btn btn-primary" id="btnArchiveModalHandoff">🔄 In aktive KI übergeben</button>
+          <button class="btn" id="btnArchiveModalCopy">📋 Kopieren</button>
+          <button class="btn" id="btnArchiveModalBridge">📁 In Bridge-Ablage kopieren</button>
+          <button class="btn" id="btnArchiveModalUrl" style="display:none;">🔗 Original-URL öffnen</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: EINSTELLUNGEN, AUTO-UPDATER & BACKUP -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span>⚙️ Auto-Updater, Backup & Einstellungen</span>
+        <button class="btn btn-small" id="btnCloseSettings">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="card">
+          <h3>🚀 Auto-Updater & Backup (Ohne Datenverlust)</h3>
+          <div id="appInfoBox" style="font-size:11px;color:var(--muted);line-height:1.5;"></div>
+          <div id="updaterStatusLine" style="font-size:11.5px;color:#a5b4fc;"></div>
+          <div class="row" style="flex-wrap:wrap;">
+            <button class="btn btn-green" id="btnCheckUpdate">🔄 Nach Updates suchen</button>
+            <button class="btn btn-primary" id="btnZipBackup">📦 Full-Backup (ZIP inkl. Archiv)</button>
+            <button class="btn" id="btnExportJson">⬇️ Config/Prompts (JSON)</button>
+            <button class="btn" id="btnImportJson">⬆️ JSON importieren</button>
+            <button class="btn" id="btnSessionBat">🔐 Session-Backup-.bat</button>
+            <button class="btn" id="btnOpenDataDir">📂 Datenordner</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>🖥️ Verhalten & Globale Hotkeys</h3>
+          <label class="row" style="font-size:12px;">
+            <input type="checkbox" id="setTray" style="width:auto;" />
+            Beim Schließen ins Windows-Tray minimieren (Chats laufen weiter)
+          </label>
+          <label class="row" style="font-size:12px;">
+            <input type="checkbox" id="setAutoSplit" style="width:auto;" />
+            Bei Multi-Send (2 KIs) automatisch Split-View öffnen
+          </label>
+          <label class="row" style="font-size:12px;">
+            <input type="checkbox" id="setAutoUpdate" style="width:auto;" />
+            Beim Start automatisch nach GitHub-Updates suchen
+          </label>
+          <div class="row">
+            <span style="font-size:12px;white-space:nowrap;">App-Hotkey:</span>
+            <input type="text" id="setHotkey" placeholder="Alt+Space" />
+            <span style="font-size:12px;white-space:nowrap;">Screenshot:</span>
+            <input type="text" id="setSnipHotkey" placeholder="Ctrl+Shift+S" />
+            <button class="btn btn-primary" id="btnSaveGeneral">Speichern</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>🌐 Eigene KI / Lokales LLM hinzufügen</h3>
+          <div class="row">
+            <input type="text" id="customName" placeholder="Name (z. B. Perplexity / Ollama)" />
+            <input type="url" id="customUrl" placeholder="https://perplexity.ai oder http://localhost:3000" />
+            <button class="btn btn-primary" id="btnAddCustomAI">+</button>
+          </div>
+          <div class="list-box" id="customProviderList"></div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h3>🩹 Self-Healing DOM-Selektoren (je Zeile 1 CSS-Selektor)</h3>
+            <button class="btn btn-small" id="btnResetSelectors">Standard</button>
+          </div>
+          <span style="font-size:11px;color:var(--muted);">Eingabefelder:</span>
+          <textarea id="selInputs" rows="3"></textarea>
+          <span style="font-size:11px;color:var(--muted);">KI-Antwort-Container:</span>
+          <textarea id="selResponses" rows="3"></textarea>
+          <button class="btn btn-primary" id="btnSaveSelectors">Selektoren speichern</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="renderer.js"></script>
+</body>
+</html>

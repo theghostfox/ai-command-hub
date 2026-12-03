@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <title>Screenshot-to-AI</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      cursor: crosshair;
+      background: #000;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+    }
+    #bg {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      object-fit: fill;
+      pointer-events: none;
+    }
+    #dim {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.42);
+      pointer-events: none;
+    }
+    #selection {
+      position: fixed;
+      display: none;
+      border: 2px solid #6366f1;
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+      background: transparent;
+      pointer-events: none;
+    }
+    #hud {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 17, 23, 0.92);
+      color: #e6e8ef;
+      border: 1px solid #6366f1;
+      border-radius: 99px;
+      padding: 7px 16px;
+      font-size: 13px;
+      pointer-events: none;
+      z-index: 10;
+    }
+    #sizeTag {
+      position: fixed;
+      display: none;
+      background: #6366f1;
+      color: #fff;
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      pointer-events: none;
+      z-index: 11;
+    }
+  </style>
+</head>
+<body>
+  <img id="bg" alt="" />
+  <div id="dim"></div>
+  <div id="selection"></div>
+  <div id="sizeTag"></div>
+  <div id="hud">📸 Bereich aufziehen für Screenshot-to-AI · <strong>Enter</strong> = Vollbild · <strong>Esc</strong> = Abbruch</div>
+
+  <script>
+    const bg = document.getElementById('bg');
+    const dim = document.getElementById('dim');
+    const sel = document.getElementById('selection');
+    const sizeTag = document.getElementById('sizeTag');
+
+    let fullDataUrl = '';
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let curRect = { x: 0, y: 0, w: 0, h: 0 };
+
+    window.aiHub.onSnipInit(({ dataUrl }) => {
+      fullDataUrl = dataUrl;
+      bg.src = dataUrl;
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        window.aiHub.cancelSnip();
+      } else if (e.key === 'Enter' && fullDataUrl) {
+        window.aiHub.completeSnip(fullDataUrl);
+      }
+    });
+
+    window.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      window.aiHub.cancelSnip();
+    });
+
+    window.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || !fullDataUrl) return;
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      dim.style.display = 'none';
+      sel.style.display = 'block';
+      sizeTag.style.display = 'block';
+      updateBox(e.clientX, e.clientY);
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      updateBox(e.clientX, e.clientY);
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+
+      if (curRect.w < 8 || curRect.h < 8) {
+        window.aiHub.cancelSnip();
+        return;
+      }
+
+      const scaleX = bg.naturalWidth / window.innerWidth;
+      const scaleY = bg.naturalHeight / window.innerHeight;
+      const sx = Math.round(curRect.x * scaleX);
+      const sy = Math.round(curRect.y * scaleY);
+      const sw = Math.max(1, Math.round(curRect.w * scaleX));
+      const sh = Math.max(1, Math.round(curRect.h * scaleY));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = sw;
+      canvas.height = sh;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bg, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      window.aiHub.completeSnip(canvas.toDataURL('image/png'));
+    });
+
+    function updateBox(cx, cy) {
+      const x = Math.min(startX, cx);
+      const y = Math.min(startY, cy);
+      const w = Math.abs(cx - startX);
+      const h = Math.abs(cy - startY);
+      curRect = { x, y, w, h };
+
+      sel.style.left = `${x}px`;
+      sel.style.top = `${y}px`;
+      sel.style.width = `${w}px`;
+      sel.style.height = `${h}px`;
+
+      sizeTag.textContent = `${Math.round(w)} × ${Math.round(h)}`;
+      sizeTag.style.left = `${x}px`;
+      sizeTag.style.top = `${Math.max(4, y - 22)}px`;
+    }
+  </script>
+</body>
+</html>

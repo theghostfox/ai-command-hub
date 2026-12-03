@@ -1,0 +1,48 @@
+name: Build Windows Installer & Auto-Update Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Version (z. B. 3.0.0 - leer lassen fuer package.json)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: GitHub-Repo & Version automatisch in package.json eintragen
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json -Raw | ConvertFrom-Json
+          $pkg.build.publish[0].owner = "${{ github.repository_owner }}"
+          $pkg.build.publish[0].repo = "${{ github.event.repository.name }}"
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $pkg.version = "${{ github.ref_name }}".TrimStart("v")
+          } elseif ("${{ github.event.inputs.release_version }}" -ne "") {
+            $pkg.version = "${{ github.event.inputs.release_version }}".TrimStart("v")
+          }
+          $pkg | ConvertTo-Json -Depth 10 | Set-Content package.json -Encoding UTF8
+
+      - name: Abhaengigkeiten installieren
+        run: npm install
+
+      - name: Windows .exe & latest.yml bauen und als Release veroeffentlichen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --publish always

@@ -1,0 +1,59 @@
+{
+  "name": "ai-command-hub",
+  "version": "3.0.0",
+  "description": "Multi-AI Desktop Hub fuer ChatGPT, Claude, Gemini & Grok mit Screenshot-to-AI, Chat-Archiv, Handoff & Auto-Updater",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "latest"
+  },
+  "devDependencies": {
+    "electron": "latest",
+    "electron-builder": "latest"
+  },
+  "build": {
+    "appId": "de.local.ai-command-hub",
+    "productName": "AI Command Hub",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "index.html",
+      "renderer.js",
+      "snipper.html",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "DEIN-GITHUB-NAME",
+        "repo": "ai-command-hub",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

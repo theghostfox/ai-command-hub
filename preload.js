@@ -1,0 +1,56 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+contextBridge.exposeInMainWorld('aiHub', {
+  getAppInfo: () => ipcRenderer.invoke('app:get-info'),
+  quitApp: () => ipcRenderer.invoke('app:quit'),
+
+  getConfig: () => ipcRenderer.invoke('config:get'),
+  saveConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),
+  resetSelectors: () => ipcRenderer.invoke('config:reset-selectors'),
+
+  // Screenshot-to-AI
+  startScreenshot: () => ipcRenderer.invoke('screenshot:start'),
+  onSnipInit: (cb) => ipcRenderer.on('snip:init', (_e, data) => cb(data)),
+  completeSnip: (dataUrl) => ipcRenderer.send('snip:complete', dataUrl),
+  cancelSnip: () => ipcRenderer.send('snip:cancel'),
+  onScreenshotReady: (cb) => ipcRenderer.on('screenshot:ready', (_e, info) => cb(info)),
+  onScreenshotError: (cb) => ipcRenderer.on('screenshot:error', (_e, msg) => cb(msg)),
+
+  // Auto-Updater
+  checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+  downloadUpdate: () => ipcRenderer.invoke('updater:download'),
+  installUpdate: () => ipcRenderer.invoke('updater:install'),
+  onUpdaterStatus: (cb) => ipcRenderer.on('updater:status', (_e, payload) => cb(payload)),
+
+  // Chat-Archiv
+  saveArchive: (payload) => ipcRenderer.invoke('archive:save', payload),
+  searchArchive: (params) => ipcRenderer.invoke('archive:search', params),
+  readArchive: (filePath) => ipcRenderer.invoke('archive:read', filePath),
+  deleteArchive: (filePath) => ipcRenderer.invoke('archive:delete', filePath),
+  archiveToBridge: (filePath) => ipcRenderer.invoke('archive:to-bridge', filePath),
+  openArchiveFolder: () => ipcRenderer.invoke('archive:open-folder'),
+
+  // Backup
+  openDataDir: () => ipcRenderer.invoke('backup:open-data-dir'),
+  exportJson: () => ipcRenderer.invoke('backup:export-json'),
+  importJson: () => ipcRenderer.invoke('backup:import-json'),
+  createZipBackup: () => ipcRenderer.invoke('backup:create-zip'),
+  writeSessionBat: () => ipcRenderer.invoke('backup:write-session-bat'),
+
+  // Bridge & System
+  saveTextAsFile: (payload) => ipcRenderer.invoke('bridge:save-text', payload),
+  listFiles: () => ipcRenderer.invoke('bridge:list-files'),
+  readFile: (filePath) => ipcRenderer.invoke('bridge:read-file', filePath),
+  copyExternalFile: (sourcePath) => ipcRenderer.invoke('bridge:copy-external-file', sourcePath),
+  deleteFile: (filePath) => ipcRenderer.invoke('bridge:delete-file', filePath),
+  openBridgeFolder: () => ipcRenderer.invoke('bridge:open-folder'),
+  startFileDrag: (filePath) => ipcRenderer.send('bridge:start-drag', filePath),
+  getDroppedFilePath: (file) => webUtils.getPathForFile(file),
+
+  readClipboard: () => ipcRenderer.invoke('clipboard:read'),
+  writeClipboard: (text) => ipcRenderer.invoke('clipboard:write', text),
+  openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+
+  onFilesChanged: (cb) => ipcRenderer.on('bridge:files-changed', () => cb()),
+  onQuickPaste: (cb) => ipcRenderer.on('hotkey:quick-paste', () => cb())
+});
