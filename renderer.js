@@ -38,7 +38,16 @@ function showToast(msg) {
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove('show'), 3200);
+  t._timer = setTimeout(() => t.classList.remove('show'), 3400);
+}
+
+function getEnabledProviders() {
+  return (config?.providers || []).filter((p) => p.enabled !== false);
+}
+
+function getProvider(id) {
+  const active = getEnabledProviders();
+  return active.find((p) => p.id === id) || active[0] || config.providers[0];
 }
 
 // ================= PII- & CLIPBOARD-REINIGER =================
@@ -91,9 +100,9 @@ async function boot() {
     await refreshFileList();
     const pasted = await pasteClipboardImageIntoAI(primaryId);
     if (pasted) {
-      showToast(`📸 Screenshot in ${getProvider(primaryId).name} eingefügt (& als ${fileName} gespeichert)`);
+      showToast(`📸 Screenshot in ${getProvider(primaryId).name} eingefügt (auch unter „Dateien“: ${fileName})`);
     } else {
-      showToast(`📸 Screenshot im Clipboard & in Dateien (${fileName}) – einfach Strg+V drücken`);
+      showToast(`📸 Screenshot im Clipboard & in „Dateien“ (${fileName}) – drücke Strg+V`);
     }
   });
 
@@ -126,10 +135,6 @@ async function boot() {
   });
 }
 
-function getProvider(id) {
-  return config.providers.find((p) => p.id === id) || config.providers[0];
-}
-
 function syncUrlBar() {
   const url = currentUrls[primaryId] || getProvider(primaryId)?.url || '';
   if (document.activeElement !== $('urlBar')) {
@@ -144,6 +149,7 @@ function syncProvidersUI() {
   const archiveFilter = $('archiveFilterProvider');
   const broadcastWrap = $('broadcastTargets');
 
+  const enabledProviders = getEnabledProviders();
   const prevTarget = targetSelect.value;
   const prevArchiveFilter = archiveFilter.value;
   const prevChecked = new Set(
@@ -155,19 +161,33 @@ function syncProvidersUI() {
   archiveFilter.innerHTML = '<option value="all">Alle KIs</option>';
   broadcastWrap.innerHTML = '';
 
-  const validIds = new Set(config.providers.map((p) => p.id));
+  const enabledIds = new Set(enabledProviders.map((p) => p.id));
+
+  // Deaktivierte oder geloeschte KIs aus dem DOM entladen (spart RAM, Cookies bleiben auf Platte!)
   Object.keys(webviews).forEach((id) => {
-    if (!validIds.has(id)) {
+    if (!enabledIds.has(id)) {
       $(`pane-${id}`)?.remove();
       delete webviews[id];
       delete currentUrls[id];
     }
   });
 
-  if (!validIds.has(primaryId)) primaryId = config.providers[0].id;
-  if (!validIds.has(secondaryId)) secondaryId = (config.providers[1] || config.providers[0]).id;
+  if (!enabledIds.has(primaryId)) primaryId = enabledProviders[0].id;
+  if (!enabledIds.has(secondaryId)) {
+    const other = enabledProviders.find((p) => p.id !== primaryId);
+    secondaryId = other ? other.id : primaryId;
+    if (enabledProviders.length < 2) splitView = false;
+  }
 
-  config.providers.forEach((p, idx) => {
+  // Alle Provider im Archiv-Filter erlauben (auch deaktivierte, damit alte Chats auffindbar bleiben)
+  config.providers.forEach((p) => {
+    const fOpt = document.createElement('option');
+    fOpt.value = p.id;
+    fOpt.textContent = p.enabled === false ? `${p.name} (deaktiviert)` : p.name;
+    archiveFilter.appendChild(fOpt);
+  });
+
+  enabledProviders.forEach((p, idx) => {
     const btn = document.createElement('button');
     btn.className = 'ai-btn';
     btn.dataset.id = p.id;
@@ -178,7 +198,7 @@ function syncProvidersUI() {
     btn.addEventListener('click', () => {
       primaryId = p.id;
       if (splitView && secondaryId === primaryId) {
-        const other = config.providers.find((x) => x.id !== primaryId);
+        const other = enabledProviders.find((x) => x.id !== primaryId);
         if (other) secondaryId = other.id;
       }
       renderLayout();
@@ -197,6 +217,7 @@ function syncProvidersUI() {
       const pane = document.createElement('div');
       pane.className = 'pane';
       pane.id = `pane-${p.id}`;
+      pane.dataset.baseUrl = p.url;
       pane.innerHTML = `
         <div class="pane-header" id="header-${p.id}">
           <span id="header-url-${p.id}" class="ellipsis">${escapeHtml(p.name)} — ${escapeHtml(p.url)}</span>
@@ -209,11 +230,9 @@ function syncProvidersUI() {
       });
 
       const wv = document.createElement('webview');
-      // WICHTIG: partition, useragent & preload VOR src setzen, damit schon der erste Request sauber ist!
       wv.setAttribute('partition', p.partition);
       wv.setAttribute('allowpopups', '');
       if (appInfo?.cleanUA) wv.setAttribute('useragent', appInfo.cleanUA);
-      if (appInfo?.webviewPreloadUrl) wv.setAttribute('preload', appInfo.webviewPreloadUrl);
       wv.src = p.url;
 
       currentUrls[p.id] = p.url;
@@ -221,13 +240,13 @@ function syncProvidersUI() {
       const updateNavUrl = (url) => {
         if (!url) return;
         currentUrls[p.id] = url;
+        const curProv = getProvider(p.id);
         const hdr = $(`header-url-${p.id}`);
-        if (hdr) hdr.textContent = `${p.name} — ${url}`;
+        if (hdr) hdr.textContent = `${curProv?.name || p.name} — ${url}`;
         if (p.id === primaryId) syncUrlBar();
 
-        // Wenn Gemini nach Login auf der Google-Nudge-Seite ("Profilbild einstellen") landet -> sofort zu Gemini weiter!
         if (p.id === 'gemini' && /^https:\/\/gds\.google\.com\//i.test(url)) {
-          wv.loadURL(p.url);
+          wv.loadURL(curProv?.url || p.url);
           showToast('Google-Zwischenseite übersprungen → lade Gemini');
         }
       };
@@ -235,7 +254,6 @@ function syncProvidersUI() {
       wv.addEventListener('did-navigate', (e) => updateNavUrl(e.url));
       wv.addEventListener('did-navigate-in-page', (e) => updateNavUrl(e.url));
       wv.addEventListener('did-fail-load', (e) => {
-        // -3 = ERR_ABORTED (harmlos bei Redirects)
         if (e.isMainFrame && e.errorCode !== -3) {
           showToast(`${p.name}: Seite konnte nicht geladen werden (${e.errorDescription || e.errorCode})`);
         }
@@ -246,17 +264,21 @@ function syncProvidersUI() {
       webviews[p.id] = wv;
       zoomLevels[p.id] = 1.0;
       muteState[p.id] = false;
+    } else {
+      // Name/URL-Aenderungen uebernehmen
+      const pane = $(`pane-${p.id}`);
+      const hdr = $(`header-url-${p.id}`);
+      if (hdr) hdr.textContent = `${p.name} — ${currentUrls[p.id] || p.url}`;
+      if (pane && pane.dataset.baseUrl !== p.url) {
+        pane.dataset.baseUrl = p.url;
+        webviews[p.id].loadURL(p.url);
+      }
     }
 
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = p.name;
     targetSelect.appendChild(opt);
-
-    const fOpt = document.createElement('option');
-    fOpt.value = p.id;
-    fOpt.textContent = p.name;
-    archiveFilter.appendChild(fOpt);
 
     if (p.id !== 'grokx') {
       const lbl = document.createElement('label');
@@ -268,19 +290,21 @@ function syncProvidersUI() {
     }
   });
 
-  if (prevTarget && validIds.has(prevTarget)) targetSelect.value = prevTarget;
+  if (prevTarget && enabledIds.has(prevTarget)) targetSelect.value = prevTarget;
   if (prevArchiveFilter) archiveFilter.value = prevArchiveFilter;
   renderLayout();
 }
 
 function renderLayout() {
+  const enabledProviders = getEnabledProviders();
+
   document.querySelectorAll('.ai-btn').forEach((btn) => {
     btn.classList.remove('active', 'secondary');
     if (btn.dataset.id === primaryId) btn.classList.add('active');
     else if (splitView && btn.dataset.id === secondaryId) btn.classList.add('secondary');
   });
 
-  config.providers.forEach((p) => {
+  enabledProviders.forEach((p) => {
     const pane = $(`pane-${p.id}`);
     const header = $(`header-${p.id}`);
     if (!pane) return;
@@ -289,13 +313,13 @@ function renderLayout() {
     header.classList.toggle('focused', p.id === primaryId);
   });
 
-  $('activeLabel').textContent = getProvider(primaryId).name;
+  $('activeLabel').textContent = getProvider(primaryId)?.name || 'KI';
   $('toggleSplitBtn').textContent = splitView ? '◫ Split-View: AN' : '◫ Split-View: AUS';
   $('btnMute').textContent = muteState[primaryId] ? '🔇' : '🔊';
   syncUrlBar();
 
   if ($('handoffTarget').value === primaryId) {
-    const alt = config.providers.find((p) => p.id !== primaryId);
+    const alt = enabledProviders.find((p) => p.id !== primaryId);
     if (alt) $('handoffTarget').value = alt.id;
   }
 }
@@ -307,12 +331,19 @@ async function pasteClipboardImageIntoAI(providerId) {
   const inputSels = config.selectors.inputs;
 
   try {
-    const focused = await wv.executeJavaScript(`
+    // 1. Erst das Webview selbst fokussieren (OS-Fokus!)
+    wv.focus();
+    await new Promise((r) => setTimeout(r, 120));
+
+    // 2. Dann das Eingabefeld im Webview anklicken & fokussieren (per getBoundingClientRect statt offsetParent)
+    await wv.executeJavaScript(`
       (function(selectors) {
         for (const sel of selectors) {
           try {
             const el = document.querySelector(sel);
-            if (el && el.offsetParent !== null) {
+            if (!el) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width > 10 && rect.height > 10) {
               el.click();
               el.focus();
               return true;
@@ -323,9 +354,14 @@ async function pasteClipboardImageIntoAI(providerId) {
       })(${JSON.stringify(inputSels)});
     `, true);
 
-    if (!focused) return false;
-    wv.focus();
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 100));
+
+    // 3. Natives Chromium-Paste ueber Main-Prozess ausfuehren (funktioniert auch bei globalem document-paste Listener!)
+    const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : null;
+    if (wcId) {
+      const ok = await window.aiHub.pasteIntoWebview(wcId);
+      if (ok) return true;
+    }
     wv.paste();
     return true;
   } catch {
@@ -346,11 +382,14 @@ async function injectPromptIntoAI(providerId, text, autoSubmit = false) {
       for (const sel of inputSelectors) {
         try {
           const el = document.querySelector(sel);
-          if (el && el.offsetParent !== null) { input = el; break; }
+          if (!el) continue;
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 10 && rect.height > 10) { input = el; break; }
         } catch {}
       }
       if (!input) return { ok: false, reason: 'Eingabefeld nicht gefunden (eingeloggt?)' };
 
+      input.click();
       input.focus();
 
       if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
@@ -370,12 +409,14 @@ async function injectPromptIntoAI(providerId, text, autoSubmit = false) {
       }
 
       if (shouldSubmit) {
-        await new Promise(r => setTimeout(r, 260));
+        await new Promise(r => setTimeout(r, 280));
         let clicked = false;
         for (const bSel of btnSelectors) {
           try {
             const btn = document.querySelector(bSel);
-            if (btn && !btn.disabled && btn.offsetParent !== null) {
+            if (!btn || btn.disabled) continue;
+            const rect = btn.getBoundingClientRect();
+            if (rect.width > 5 && rect.height > 5) {
               btn.click();
               clicked = true;
               break;
@@ -890,13 +931,27 @@ async function refreshFileList() {
     chip.title = 'Mit Maus in ein KI-Fenster ziehen = Dateianhang hochladen';
     chip.innerHTML = `
       <span class="ellipsis">${isImage ? '🖼️' : '📎'} ${escapeHtml(f.name)}</span>
-      ${isImage ? '' : '<button class="btn btn-small" data-paste title="Inhalt als Text einfügen">→Txt</button>'}
+      ${isImage
+        ? '<button class="btn btn-small" data-paste-img title="Bild direkt in aktive KI einfügen">→KI</button>'
+        : '<button class="btn btn-small" data-paste title="Inhalt als Text einfügen">→Txt</button>'}
       <button class="btn btn-small" data-del title="Löschen">×</button>
     `;
     chip.addEventListener('dragstart', (e) => {
       e.preventDefault();
       window.aiHub.startFileDrag(f.path);
     });
+
+    const pasteImgBtn = chip.querySelector('[data-paste-img]');
+    if (pasteImgBtn) {
+      pasteImgBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const copied = await window.aiHub.copyImageToClipboard(f.path);
+        if (!copied) return showToast('Bild konnte nicht geladen werden.');
+        const ok = await pasteClipboardImageIntoAI(primaryId);
+        showToast(ok ? `🖼️ ${f.name} in ${getProvider(primaryId).name} eingefügt` : 'Bild liegt im Clipboard (Strg+V)');
+      });
+    }
+
     const pasteBtn = chip.querySelector('[data-paste]');
     if (pasteBtn) {
       pasteBtn.addEventListener('click', async (e) => {
@@ -986,15 +1041,20 @@ $('btnNotesToFile').addEventListener('click', async () => {
 });
 
 // ================= TOPBAR, NAVIGATION, BROADCAST & UPDATER =================
-$('btnScreenshotTop').addEventListener('click', () => window.aiHub.startScreenshot());
+$('btnScreenshotTop').addEventListener('click', async () => {
+  const res = await window.aiHub.startScreenshot();
+  if (res && !res.ok && res.error) showToast(`Screenshot-Fehler: ${res.error}`);
+});
 $('btnBannerDownload').addEventListener('click', () => window.aiHub.downloadUpdate());
 $('btnBannerInstall').addEventListener('click', () => window.aiHub.installUpdate());
 $('btnBannerClose').addEventListener('click', () => $('updateBanner').classList.remove('show'));
 
 $('toggleSplitBtn').addEventListener('click', () => {
+  const enabled = getEnabledProviders();
+  if (enabled.length < 2) return showToast('Für Split-View müssen mindestens 2 KIs aktiviert sein.');
   splitView = !splitView;
   if (splitView && secondaryId === primaryId) {
-    const other = config.providers.find((p) => p.id !== primaryId);
+    const other = enabled.find((p) => p.id !== primaryId);
     if (other) secondaryId = other.id;
   }
   renderLayout();
@@ -1109,7 +1169,7 @@ $('broadcastInput').addEventListener('keydown', (e) => {
   }
 });
 
-// ================= SETTINGS, CUSTOM KIs & BACKUP =================
+// ================= SETTINGS, PROVIDER-MANAGER & BACKUP =================
 async function openSettingsModal() {
   const info = await window.aiHub.getAppInfo();
   $('appInfoBox').innerHTML = `
@@ -1126,35 +1186,119 @@ async function openSettingsModal() {
   $('setSnipHotkey').value = config.settings.screenshotHotkey || 'Ctrl+Shift+S';
   $('selInputs').value = config.selectors.inputs.join('\n');
   $('selResponses').value = config.selectors.responses.join('\n');
-  renderCustomProviderList();
+  renderProviderManager();
   $('settingsModal').classList.add('open');
 }
 
-function renderCustomProviderList() {
-  const box = $('customProviderList');
+function renderProviderManager() {
+  const box = $('providerManagerList');
   box.innerHTML = '';
-  const customs = config.providers.filter((p) => !p.builtin);
-  if (customs.length === 0) {
-    box.innerHTML = '<span style="font-size:11px;color:var(--muted);">Noch keine eigenen KIs hinzugefügt.</span>';
-    return;
-  }
-  customs.forEach((p) => {
+
+  config.providers.forEach((p, idx) => {
     const row = document.createElement('div');
-    row.className = 'chip';
+    row.className = `provider-row${p.enabled === false ? ' disabled' : ''}`;
+    row.dataset.id = p.id;
     row.innerHTML = `
-      <span class="ellipsis"><strong>${escapeHtml(p.name)}</strong> — ${escapeHtml(p.url)}</span>
-      <button class="btn btn-small btn-danger">Entfernen</button>
+      <input type="checkbox" data-field="enabled" ${p.enabled !== false ? 'checked' : ''} title="In Seitenleiste aktivieren/deaktivieren" style="width:auto;" />
+      <input type="color" data-field="color" value="${escapeHtml(p.color || '#6366f1')}" title="Farbpunkt" />
+      <input type="text" data-field="name" value="${escapeHtml(p.name)}" placeholder="Name" style="max-width:140px;" />
+      <input type="url" data-field="url" value="${escapeHtml(p.url)}" placeholder="https://..." />
+      <button class="btn btn-small" data-up title="Nach oben" ${idx === 0 ? 'disabled' : ''}>↑</button>
+      <button class="btn btn-small" data-down title="Nach unten" ${idx === config.providers.length - 1 ? 'disabled' : ''}>↓</button>
+      ${p.builtin
+        ? '<span style="font-size:10px;color:var(--muted);width:26px;text-align:center;" title="Standard-KI (per Haken links deaktivierbar)">Std</span>'
+        : '<button class="btn btn-small btn-danger" data-del title="Eigene KI löschen">×</button>'}
     `;
-    row.querySelector('button').addEventListener('click', async () => {
-      config.providers = config.providers.filter((x) => x.id !== p.id);
-      await window.aiHub.saveConfig(config);
-      syncProvidersUI();
-      renderCustomProviderList();
-      showToast(`${p.name} entfernt`);
+
+    row.querySelector('[data-field="enabled"]').addEventListener('change', (e) => {
+      row.classList.toggle('disabled', !e.target.checked);
     });
+
+    row.querySelector('[data-up]')?.addEventListener('click', () => {
+      if (idx <= 0) return;
+      syncProviderEditsFromDOM();
+      const [item] = config.providers.splice(idx, 1);
+      config.providers.splice(idx - 1, 0, item);
+      renderProviderManager();
+    });
+
+    row.querySelector('[data-down]')?.addEventListener('click', () => {
+      if (idx >= config.providers.length - 1) return;
+      syncProviderEditsFromDOM();
+      const [item] = config.providers.splice(idx, 1);
+      config.providers.splice(idx + 1, 0, item);
+      renderProviderManager();
+    });
+
+    row.querySelector('[data-del]')?.addEventListener('click', async () => {
+      syncProviderEditsFromDOM();
+      config.providers = config.providers.filter((x) => x.id !== p.id);
+      const res = await window.aiHub.saveConfig(config);
+      config = res.config;
+      syncProvidersUI();
+      renderProviderManager();
+      showToast(`${p.name} gelöscht`);
+    });
+
     box.appendChild(row);
   });
 }
+
+function syncProviderEditsFromDOM() {
+  const rows = Array.from(document.querySelectorAll('#providerManagerList .provider-row'));
+  if (!rows.length) return;
+  const byId = new Map(config.providers.map((p) => [p.id, p]));
+  const updated = [];
+
+  for (const row of rows) {
+    const orig = byId.get(row.dataset.id);
+    if (!orig) continue;
+    const enabled = row.querySelector('[data-field="enabled"]').checked;
+    const color = row.querySelector('[data-field="color"]').value || orig.color;
+    const name = row.querySelector('[data-field="name"]').value.trim() || orig.name;
+    let url = row.querySelector('[data-field="url"]').value.trim() || orig.url;
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    updated.push({ ...orig, enabled, color, name, url });
+  }
+  config.providers = updated;
+}
+
+$('btnSaveProviders').addEventListener('click', async () => {
+  syncProviderEditsFromDOM();
+  if (!config.providers.some((p) => p.enabled)) {
+    return showToast('Mindestens eine KI muss aktiviert bleiben.');
+  }
+  const res = await window.aiHub.saveConfig(config);
+  config = res.config;
+  syncProvidersUI();
+  renderProviderManager();
+  showToast('KI-Liste & Seitenleiste aktualisiert');
+});
+
+$('btnResetProviders').addEventListener('click', async () => {
+  config = await window.aiHub.resetProviders();
+  syncProvidersUI();
+  renderProviderManager();
+  showToast('Standard-KIs wiederhergestellt (eigene KIs bleiben erhalten)');
+});
+
+$('btnAddCustomAI').addEventListener('click', async () => {
+  syncProviderEditsFromDOM();
+  const name = $('customName').value.trim();
+  let url = $('customUrl').value.trim();
+  const color = $('customColor').value || '#a855f7';
+  if (!name || !url) return showToast('Name und URL angeben.');
+  if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+  const id = `custom_${Date.now()}`;
+  config.providers.push({ id, name, url, partition: `persist:${id}`, color, builtin: false, enabled: true });
+  const res = await window.aiHub.saveConfig(config);
+  config = res.config;
+  $('customName').value = '';
+  $('customUrl').value = '';
+  syncProvidersUI();
+  renderProviderManager();
+  showToast(`${name} hinzugefügt`);
+});
 
 $('btnOpenSettings').addEventListener('click', openSettingsModal);
 $('btnCloseSettings').addEventListener('click', () => $('settingsModal').classList.remove('open'));
@@ -1175,6 +1319,7 @@ $('btnSaveGeneral').addEventListener('click', async () => {
   config.settings.globalHotkey = $('setHotkey').value.trim() || 'Alt+Space';
   config.settings.screenshotHotkey = $('setSnipHotkey').value.trim() || 'Ctrl+Shift+S';
   const res = await window.aiHub.saveConfig(config);
+  config = res.config;
   showToast(
     res.restartNeeded
       ? 'Gespeichert! Für die Sicherheitsschlüssel-Option App einmal neu starten.'
@@ -1183,27 +1328,13 @@ $('btnSaveGeneral').addEventListener('click', async () => {
   openSettingsModal();
 });
 
-$('btnAddCustomAI').addEventListener('click', async () => {
-  const name = $('customName').value.trim();
-  let url = $('customUrl').value.trim();
-  if (!name || !url) return showToast('Name und URL angeben.');
-  if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-  const id = `custom_${Date.now()}`;
-  config.providers.push({ id, name, url, partition: `persist:${id}`, color: '#a855f7', builtin: false });
-  await window.aiHub.saveConfig(config);
-  $('customName').value = '';
-  $('customUrl').value = '';
-  syncProvidersUI();
-  renderCustomProviderList();
-  showToast(`${name} hinzugefügt`);
-});
-
 $('btnSaveSelectors').addEventListener('click', async () => {
   const inputs = $('selInputs').value.split('\n').map((s) => s.trim()).filter(Boolean);
   const responses = $('selResponses').value.split('\n').map((s) => s.trim()).filter(Boolean);
   if (inputs.length) config.selectors.inputs = inputs;
   if (responses.length) config.selectors.responses = responses;
-  await window.aiHub.saveConfig(config);
+  const res = await window.aiHub.saveConfig(config);
+  config = res.config;
   showToast('DOM-Selektoren gespeichert');
 });
 
@@ -1264,7 +1395,7 @@ function setupShortcuts() {
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey && !e.shiftKey && !e.altKey) {
       if (e.key >= '1' && e.key <= '9') {
-        const p = config.providers[Number(e.key) - 1];
+        const p = getEnabledProviders()[Number(e.key) - 1];
         if (p) {
           e.preventDefault();
           primaryId = p.id;

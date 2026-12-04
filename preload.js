@@ -8,14 +8,18 @@ contextBridge.exposeInMainWorld('aiHub', {
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),
   resetSelectors: () => ipcRenderer.invoke('config:reset-selectors'),
+  resetProviders: () => ipcRenderer.invoke('config:reset-providers'),
 
-  // Screenshot-to-AI
+  // Screenshot-to-AI (Pull-basiert + Natives Crop)
   startScreenshot: () => ipcRenderer.invoke('screenshot:start'),
-  onSnipInit: (cb) => ipcRenderer.on('snip:init', (_e, data) => cb(data)),
-  completeSnip: (dataUrl) => ipcRenderer.send('snip:complete', dataUrl),
+  getPendingSnip: () => ipcRenderer.invoke('snip:get-data'),
+  snipReadyToShow: () => ipcRenderer.send('snip:ready-to-show'),
+  completeSnipRect: (rect) => ipcRenderer.send('snip:complete-rect', rect),
   cancelSnip: () => ipcRenderer.send('snip:cancel'),
   onScreenshotReady: (cb) => ipcRenderer.on('screenshot:ready', (_e, info) => cb(info)),
   onScreenshotError: (cb) => ipcRenderer.on('screenshot:error', (_e, msg) => cb(msg)),
+  pasteIntoWebview: (wcId) => ipcRenderer.invoke('webview:paste', wcId),
+  copyImageToClipboard: (filePath) => ipcRenderer.invoke('bridge:copy-image-to-clipboard', filePath),
 
   // Auto-Updater
   checkForUpdates: () => ipcRenderer.invoke('updater:check'),

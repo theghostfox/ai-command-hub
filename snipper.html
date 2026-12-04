@@ -67,7 +67,7 @@
   <div id="dim"></div>
   <div id="selection"></div>
   <div id="sizeTag"></div>
-  <div id="hud">📸 Bereich aufziehen für Screenshot-to-AI · <strong>Enter</strong> = Vollbild · <strong>Esc</strong> = Abbruch</div>
+  <div id="hud">📸 Bereich aufziehen für Screenshot-to-AI · <strong>Enter</strong> = Vollbild · <strong>Esc / Rechtsklick</strong> = Abbruch</div>
 
   <script>
     const bg = document.getElementById('bg');
@@ -75,22 +75,31 @@
     const sel = document.getElementById('selection');
     const sizeTag = document.getElementById('sizeTag');
 
-    let fullDataUrl = '';
+    let ready = false;
     let dragging = false;
     let startX = 0;
     let startY = 0;
     let curRect = { x: 0, y: 0, w: 0, h: 0 };
 
-    window.aiHub.onSnipInit(({ dataUrl }) => {
-      fullDataUrl = dataUrl;
-      bg.src = dataUrl;
-    });
+    async function initSnip() {
+      const data = await window.aiHub.getPendingSnip();
+      if (!data || !data.dataUrl) {
+        window.aiHub.cancelSnip();
+        return;
+      }
+      bg.onload = () => {
+        ready = true;
+        window.aiHub.snipReadyToShow();
+      };
+      bg.onerror = () => window.aiHub.cancelSnip();
+      bg.src = data.dataUrl;
+    }
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         window.aiHub.cancelSnip();
-      } else if (e.key === 'Enter' && fullDataUrl) {
-        window.aiHub.completeSnip(fullDataUrl);
+      } else if (e.key === 'Enter' && ready) {
+        window.aiHub.completeSnipRect({ full: true });
       }
     });
 
@@ -100,7 +109,7 @@
     });
 
     window.addEventListener('mousedown', (e) => {
-      if (e.button !== 0 || !fullDataUrl) return;
+      if (e.button !== 0 || !ready) return;
       dragging = true;
       startX = e.clientX;
       startY = e.clientY;
@@ -124,20 +133,13 @@
         return;
       }
 
-      const scaleX = bg.naturalWidth / window.innerWidth;
-      const scaleY = bg.naturalHeight / window.innerHeight;
-      const sx = Math.round(curRect.x * scaleX);
-      const sy = Math.round(curRect.y * scaleY);
-      const sw = Math.max(1, Math.round(curRect.w * scaleX));
-      const sh = Math.max(1, Math.round(curRect.h * scaleY));
-
-      const canvas = document.createElement('canvas');
-      canvas.width = sw;
-      canvas.height = sh;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(bg, sx, sy, sw, sh, 0, 0, sw, sh);
-
-      window.aiHub.completeSnip(canvas.toDataURL('image/png'));
+      window.aiHub.completeSnipRect({
+        full: false,
+        xRatio: curRect.x / window.innerWidth,
+        yRatio: curRect.y / window.innerHeight,
+        wRatio: curRect.w / window.innerWidth,
+        hRatio: curRect.h / window.innerHeight
+      });
     });
 
     function updateBox(cx, cy) {
@@ -156,6 +158,8 @@
       sizeTag.style.left = `${x}px`;
       sizeTag.style.top = `${Math.max(4, y - 22)}px`;
     }
+
+    initSnip();
   </script>
 </body>
 </html>

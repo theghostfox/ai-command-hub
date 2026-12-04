@@ -219,6 +219,16 @@
       width: 100%;
       font-family: inherit;
     }
+    input[type="color"] {
+      width: 28px;
+      height: 28px;
+      padding: 1px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
     .dropzone {
       border: 1.5px dashed var(--border);
       border-radius: 8px;
@@ -267,6 +277,17 @@
     .item-meta { font-size: 10px; color: var(--muted); display: flex; justify-content: space-between; }
     .item-snippet { font-size: 11px; color: #b7bfd4; line-height: 1.35; }
 
+    .provider-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 8px;
+    }
+    .provider-row.disabled { opacity: 0.55; }
+
     .broadcast-bar {
       background: var(--panel);
       border-top: 1px solid var(--border);
@@ -291,9 +312,9 @@
     }
     .modal-backdrop.open { display: flex; }
     .modal {
-      width: 720px;
-      max-width: 94vw;
-      max-height: 88vh;
+      width: 780px;
+      max-width: 95vw;
+      max-height: 90vh;
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 12px;
@@ -362,13 +383,13 @@
     <aside class="sidebar">
       <div class="brand">
         <span>⚡ AI Hub</span>
-        <span class="badge" id="verBadge">v3.0.2</span>
+        <span class="badge" id="verBadge">v3.0.3</span>
       </div>
       <div id="aiNav"></div>
       <div class="sidebar-footer">
         <button class="btn" id="toggleSplitBtn">◫ Split-View: AUS</button>
         <button class="btn" id="toggleBridgeBtn">🧰 Bridge (Strg+B)</button>
-        <button class="btn" id="btnOpenSettings">⚙️ Update & Backup</button>
+        <button class="btn" id="btnOpenSettings">⚙️ KIs, Update & Backup</button>
         <div style="font-size:10px;color:var(--muted);padding:2px 4px;line-height:1.35;">
           Rechtsklick = Split-Spalte<br/>
           Strg+Shift+S = Screenshot→KI
@@ -383,7 +404,7 @@
           <button class="btn btn-small" id="btnBack" title="Zurück">←</button>
           <button class="btn btn-small" id="btnForward" title="Vorwärts">→</button>
           <button class="btn btn-small" id="btnReload" title="Neu laden">↺</button>
-          <button class="btn btn-small" id="btnHome" title="Direkt zur KI-Startseite springen (überspringt Zwischenseiten)">🏠</button>
+          <button class="btn btn-small" id="btnHome" title="Direkt zur KI-Startseite springen">🏠</button>
           <button class="btn btn-small" id="btnLoginWin" title="Separates Login-Fenster für aktuelle KI öffnen">🔑 Login</button>
         </div>
         <input type="text" id="urlBar" class="url-bar" placeholder="https://..." title="Aktuelle URL (Enter zum Aufrufen)" />
@@ -492,7 +513,7 @@
           </div>
           <div class="dropzone" id="dropzone">
             Lokale Dateien hierher ziehen<br/>
-            <span style="font-size:10px;">(Chips unten direkt in eine KI ziehen = Upload)</span>
+            <span style="font-size:10px;">(Chips unten direkt in eine KI ziehen oder per Button einfügen)</span>
           </div>
           <div class="list-box" id="fileList"></div>
         </div>
@@ -548,10 +569,31 @@
   <div class="modal-backdrop" id="settingsModal">
     <div class="modal">
       <div class="modal-head">
-        <span>⚙️ Auto-Updater, Backup & Einstellungen</span>
+        <span>⚙️ KIs verwalten, Auto-Updater & Backup</span>
         <button class="btn btn-small" id="btnCloseSettings">✕</button>
       </div>
       <div class="modal-body">
+        <!-- ALLE KIS BEARBEITEN / DEAKTIVIEREN / SORTIEREN -->
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <h3>🌐 KIs in der Seitenleiste (bearbeiten, deaktivieren, sortieren)</h3>
+            <div class="row">
+              <button class="btn btn-small" id="btnResetProviders">Standard-KIs wiederherstellen</button>
+              <button class="btn btn-small btn-primary" id="btnSaveProviders">Änderungen speichern</button>
+            </div>
+          </div>
+          <div style="font-size:11px;color:var(--muted);">
+            Deaktivierte KIs werden ausgeblendet und entladen (spart RAM), deine Logins bleiben aber gespeichert.
+          </div>
+          <div class="list-box" id="providerManagerList"></div>
+          <div class="row" style="margin-top:4px;padding-top:6px;border-top:1px solid var(--border);">
+            <input type="color" id="customColor" value="#a855f7" title="Farbe" />
+            <input type="text" id="customName" placeholder="Neue KI (z. B. Perplexity / Ollama)" style="max-width:190px;" />
+            <input type="url" id="customUrl" placeholder="https://perplexity.ai oder http://localhost:3000" />
+            <button class="btn btn-primary" id="btnAddCustomAI" style="white-space:nowrap;">+ Hinzufügen</button>
+          </div>
+        </div>
+
         <div class="card">
           <h3>🚀 Auto-Updater & Backup (Ohne Datenverlust)</h3>
           <div id="appInfoBox" style="font-size:11px;color:var(--muted);line-height:1.5;"></div>
@@ -591,16 +633,6 @@
             <input type="text" id="setSnipHotkey" placeholder="Ctrl+Shift+S" />
             <button class="btn btn-primary" id="btnSaveGeneral">Speichern</button>
           </div>
-        </div>
-
-        <div class="card">
-          <h3>🌐 Eigene KI / Lokales LLM hinzufügen</h3>
-          <div class="row">
-            <input type="text" id="customName" placeholder="Name (z. B. Perplexity / Ollama)" />
-            <input type="url" id="customUrl" placeholder="https://perplexity.ai oder http://localhost:3000" />
-            <button class="btn btn-primary" id="btnAddCustomAI">+</button>
-          </div>
-          <div class="list-box" id="customProviderList"></div>
         </div>
 
         <div class="card">

@@ -6,6 +6,7 @@ const {
   shell,
   nativeImage,
   session,
+  webContents,
   Tray,
   Menu,
   globalShortcut,
@@ -16,7 +17,6 @@ const {
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { pathToFileURL } = require('url');
 const { execFile } = require('child_process');
 
 let autoUpdater = null;
@@ -32,13 +32,12 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 app.setPath('userData', DATA_DIR);
 
 const APP_VERSION = require('./package.json').version;
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
-// Firefox-UA NUR auf accounts.google.com (Login-Formular), NICHT auf Nachfolge-/Profilbild-Seiten!
+// Firefox-UA wird NUR temporaer im expliziten Login-Fenster fuer interaktive Google-Login-Seiten genutzt,
+// NIEMALS fuer RotateCookies/ListAccounts im Gemini-Betrieb (behebt Gemini-Fehler 1211!).
 const FIREFOX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0';
-const GOOGLE_SIGNIN_RE = /^https:\/\/accounts\.google\.com\//i;
-const WEBVIEW_PRELOAD_PATH = path.join(__dirname, 'webview-preload.js');
-const WEBVIEW_PRELOAD_URL = pathToFileURL(WEBVIEW_PRELOAD_PATH).href;
+const GOOGLE_INTERACTIVE_LOGIN_RE = /^https:\/\/accounts\.google\.com\/(ServiceLogin|v3\/signin|signin|InteractiveLogin|AccountChooser|o\/oauth2|AddSession)/i;
 
 const CONFIG_PATH = path.join(DATA_DIR, 'config.json');
 const BRIDGE_DIR = path.join(DATA_DIR, 'ai-bridge-files');
@@ -54,6 +53,10 @@ let isQuitting = false;
 let bridgeWatcher = null;
 let watchDebounce = null;
 let wasVisibleBeforeSnip = true;
+let activeGoogleLoginWindows = 0;
+
+// Aktuelle Bildschirmaufnahme fuer pixelgenaues Native-Crop
+let pendingSnip = null;
 
 // ================= 2. DEFAULT-KONFIGURATION & MIGRATION =================
 const DEFAULT_SELECTORS = {
@@ -87,6 +90,14 @@ const DEFAULT_SELECTORS = {
   ]
 };
 
+const DEFAULT_PROVIDERS = [
+  { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/', partition: 'persist:chatgpt', color: '#10a37f', builtin: true, enabled: true },
+  { id: 'claude', name: 'Claude', url: 'https://claude.ai/', partition: 'persist:claude', color: '#d97757', builtin: true, enabled: true },
+  { id: 'gemini', name: 'Gemini', url: 'https://gemini.google.com/app', partition: 'persist:gemini', color: '#4285f4', builtin: true, enabled: true },
+  { id: 'grok', name: 'Grok', url: 'https://grok.com/', partition: 'persist:grok', color: '#e5e7eb', builtin: true, enabled: true },
+  { id: 'grokx', name: 'Grok (X)', url: 'https://x.com/i/grok', partition: 'persist:grokx', color: '#9ca3af', builtin: true, enabled: true }
+];
+
 const DEFAULT_CONFIG = {
   schemaVersion: SCHEMA_VERSION,
   settings: {
@@ -98,13 +109,7 @@ const DEFAULT_CONFIG = {
     disableWebAuthn: true,
     defaultExt: '.md'
   },
-  providers: [
-    { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/', partition: 'persist:chatgpt', color: '#10a37f', builtin: true },
-    { id: 'claude', name: 'Claude', url: 'https://claude.ai/', partition: 'persist:claude', color: '#d97757', builtin: true },
-    { id: 'gemini', name: 'Gemini', url: 'https://gemini.google.com/app', partition: 'persist:gemini', color: '#4285f4', builtin: true },
-    { id: 'grok', name: 'Grok', url: 'https://grok.com/', partition: 'persist:grok', color: '#e5e7eb', builtin: true },
-    { id: 'grokx', name: 'Grok (X)', url: 'https://x.com/i/grok', partition: 'persist:grokx', color: '#9ca3af', builtin: true }
-  ],
+  providers: DEFAULT_PROVIDERS,
   prompts: [
     {
       id: 'handoff-default',
@@ -146,6 +151,25 @@ function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
+function normalizeProviders(list) {
+  const rawList = Array.isArray(list) && list.length > 0 ? list : clone(DEFAULT_PROVIDERS);
+  const cleaned = rawList
+    .filter((p) => p && p.id && p.url)
+    .map((p) => ({
+      id: String(p.id),
+      name: String(p.name || p.id).trim(),
+      url: String(p.url).trim(),
+      partition: String(p.partition || `persist:${p.id}`),
+      color: String(p.color || '#6366f1'),
+      builtin: !!p.builtin,
+      enabled: p.enabled !== false
+    }));
+  if (cleaned.length === 0) return clone(DEFAULT_PROVIDERS);
+  // Mindestens eine KI muss aktiviert sein
+  if (!cleaned.some((p) => p.enabled)) cleaned[0].enabled = true;
+  return cleaned;
+}
+
 function migrateConfig(raw) {
   const base = clone(DEFAULT_CONFIG);
   if (!raw || typeof raw !== 'object') return base;
@@ -153,7 +177,7 @@ function migrateConfig(raw) {
   return {
     schemaVersion: SCHEMA_VERSION,
     settings: { ...base.settings, ...(raw.settings || {}) },
-    providers: Array.isArray(raw.providers) && raw.providers.length > 0 ? raw.providers : base.providers,
+    providers: normalizeProviders(raw.providers),
     prompts: Array.isArray(raw.prompts) ? raw.prompts : base.prompts,
     scratchpad: typeof raw.scratchpad === 'string' ? raw.scratchpad : '',
     selectors: {
@@ -215,20 +239,30 @@ function saveConfigAtomic(cfg, makeBackup = false) {
 
 let currentConfig = loadConfig();
 
-// Chromium-Flags vor app.whenReady setzen
+// Native Chromium-Flags (kein JS-Prototype-Tampering -> BotGuard / Gemini 1211 bleibt sauber!)
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 if (currentConfig.settings.disableWebAuthn !== false) {
-  // Verhindert den Windows-Sicherheitsdialog "USB-Sicherheitsschlüssel einstecken" bei unsignierter App
   app.commandLine.appendSwitch('disable-features', 'WebAuthentication');
-} else {
-  app.commandLine.appendSwitch('aihub-allow-webauthn');
 }
 
-// ================= 2b. ANTI-DETECT & POPUP/REDIRECT-ROUTING =================
-function configureSessionAntiDetect(ses) {
-  if (!ses || ses.__antiDetectApplied) return;
-  ses.__antiDetectApplied = true;
+// ================= 2b. SAUBERE SESSION-KONFIGURATION =================
+function configureSession(ses) {
+  if (!ses || ses.__aiHubConfigured) return;
+  ses.__aiHubConfigured = true;
   ses.setUserAgent(CLEAN_UA);
+
+  // Erlaubt Clipboard, Mikrofon/Spracheingabe & Vollbild in den KI-Tabs
+  ses.setPermissionRequestHandler((_wc, permission, callback) => {
+    const allowed = new Set([
+      'clipboard-read',
+      'clipboard-sanitized-write',
+      'media',
+      'notifications',
+      'fullscreen',
+      'pointerLock'
+    ]);
+    callback(allowed.has(permission));
+  });
 
   const major = (process.versions.chrome || '134').split('.')[0];
   const chromeChUa = `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`;
@@ -236,27 +270,33 @@ function configureSessionAntiDetect(ses) {
 
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     const headers = { ...details.requestHeaders };
-    const isGoogleSignin = GOOGLE_SIGNIN_RE.test(details.url);
+    // Firefox-UA NUR waehrend das explizite Login-Fenster geoeffnet ist & NUR auf interaktiven Login-Seiten!
+    // Hintergrund-Calls wie accounts.google.com/RotateCookies bleiben zu 100% natives Chrome -> kein Fehler 1211.
+    const useFirefoxForLogin = activeGoogleLoginWindows > 0 && GOOGLE_INTERACTIVE_LOGIN_RE.test(details.url);
 
     for (const key of Object.keys(headers)) {
       const lower = key.toLowerCase();
       if (lower === 'x-requested-with') {
         delete headers[key];
-      } else if (isGoogleSignin && lower.startsWith('sec-ch-ua')) {
+      } else if (useFirefoxForLogin && lower.startsWith('sec-ch-ua')) {
         delete headers[key];
-      } else if (!isGoogleSignin && lower === 'sec-ch-ua') {
+      } else if (!useFirefoxForLogin && lower === 'sec-ch-ua' && /electron/i.test(String(headers[key]))) {
         headers[key] = chromeChUa;
-      } else if (!isGoogleSignin && lower === 'sec-ch-ua-full-version-list') {
+      } else if (!useFirefoxForLogin && lower === 'sec-ch-ua-full-version-list' && /electron/i.test(String(headers[key]))) {
         headers[key] = chromeChUaFull;
       }
     }
 
-    headers['User-Agent'] = isGoogleSignin ? FIREFOX_UA : CLEAN_UA;
+    if (useFirefoxForLogin) {
+      headers['User-Agent'] = FIREFOX_UA;
+    } else if (/electron/i.test(String(headers['User-Agent'] || ''))) {
+      headers['User-Agent'] = CLEAN_UA;
+    }
+
     callback({ cancel: false, requestHeaders: headers });
   });
 }
 
-// Domains, die IMMER innerhalb der App (mit gleicher Session/Cookies) statt im externen Browser oeffnen muessen
 function shouldOpenInAppPopup(rawUrl) {
   if (!rawUrl || rawUrl === 'about:blank' || rawUrl.startsWith('javascript:')) return true;
   try {
@@ -275,7 +315,6 @@ function shouldOpenInAppPopup(rawUrl) {
     ];
     if (allowedSuffixes.some((s) => host === s || host.endsWith('.' + s))) return true;
 
-    // Auch Custom-Provider-Domains intern erlauben
     for (const p of currentConfig.providers) {
       try {
         const ph = new URL(p.url).hostname.toLowerCase();
@@ -315,40 +354,59 @@ function getAppIcon(size = 16) {
   return nativeImage.createFromBitmap(buf, { width: size, height: size });
 }
 
-// ================= 4. SCREENSHOT-TO-AI OVERLAY =================
+// ================= 4. SCREENSHOT-TO-AI OVERLAY (ROBUST + NATIVE CROP) =================
+async function captureScreenForDisplay(display) {
+  const sf = display.scaleFactor || 1;
+  const attempts = [
+    { width: Math.round(display.size.width * sf), height: Math.round(display.size.height * sf) },
+    { width: display.size.width, height: display.size.height },
+    { width: 1920, height: 1080 }
+  ];
+
+  for (const size of attempts) {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: size
+      });
+      if (!sources || sources.length === 0) continue;
+      const matched =
+        sources.find((s) => String(s.display_id) === String(display.id)) || sources[0];
+      if (matched && matched.thumbnail && !matched.thumbnail.isEmpty()) {
+        return matched.thumbnail;
+      }
+    } catch {}
+  }
+  return null;
+}
+
 async function startScreenshotCapture(hideMainFirst = true) {
   if (snipperWindow && !snipperWindow.isDestroyed()) {
     snipperWindow.focus();
-    return;
+    return { ok: true };
   }
 
   wasVisibleBeforeSnip = mainWindow ? mainWindow.isVisible() : false;
   if (hideMainFirst && mainWindow && wasVisibleBeforeSnip) {
     mainWindow.hide();
-    await new Promise((r) => setTimeout(r, 220));
+    // Windows 11 Ausblend-Animation abwarten
+    await new Promise((r) => setTimeout(r, 300));
   }
 
   try {
     const cursor = screen.getCursorScreenPoint();
     const display = screen.getDisplayNearestPoint(cursor);
-    const sf = display.scaleFactor || 1;
-    const capWidth = Math.round(display.size.width * sf);
-    const capHeight = Math.round(display.size.height * sf);
+    const thumbnail = await captureScreenForDisplay(display);
 
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: capWidth, height: capHeight }
-    });
-
-    const source =
-      sources.find((s) => String(s.display_id) === String(display.id)) || sources[0];
-
-    if (!source) {
-      if (mainWindow && wasVisibleBeforeSnip) mainWindow.show();
-      return;
+    if (!thumbnail) {
+      throw new Error('Bildschirmaufnahme leer (DesktopCapturer lieferte kein Bild).');
     }
 
-    const dataUrl = source.thumbnail.toDataURL();
+    pendingSnip = {
+      image: thumbnail,
+      dataUrl: thumbnail.toDataURL(),
+      bounds: display.bounds
+    };
 
     snipperWindow = new BrowserWindow({
       x: display.bounds.x,
@@ -362,6 +420,7 @@ async function startScreenshotCapture(hideMainFirst = true) {
       resizable: false,
       movable: false,
       fullscreenable: false,
+      enableLargerThanScreen: true,
       show: false,
       backgroundColor: '#000000',
       webPreferences: {
@@ -371,24 +430,24 @@ async function startScreenshotCapture(hideMainFirst = true) {
       }
     });
 
-    snipperWindow.setAlwaysOnTop(true, 'screen-saver');
+    snipperWindow.setBounds(display.bounds);
     snipperWindow.loadFile('snipper.html');
-
-    snipperWindow.webContents.once('did-finish-load', () => {
-      if (!snipperWindow || snipperWindow.isDestroyed()) return;
-      snipperWindow.webContents.send('snip:init', { dataUrl });
-      snipperWindow.show();
-      snipperWindow.focus();
-    });
 
     snipperWindow.on('closed', () => {
       snipperWindow = null;
     });
+
+    return { ok: true };
   } catch (err) {
-    if (mainWindow && wasVisibleBeforeSnip) mainWindow.show();
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('screenshot:error', err.message);
+    pendingSnip = null;
+    if (mainWindow && wasVisibleBeforeSnip) {
+      mainWindow.show();
+      mainWindow.focus();
     }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('screenshot:error', err.message || String(err));
+    }
+    return { ok: false, error: err.message };
   }
 }
 
@@ -487,7 +546,7 @@ function registerHotkeys() {
 
   const prefSnip = currentConfig.settings.screenshotHotkey || 'Ctrl+Shift+S';
   activeScreenshotHotkey = 'Deaktiviert';
-  for (const key of [prefSnip, 'Alt+Shift+S']) {
+  for (const key of [prefSnip, 'Alt+Shift+S', 'Ctrl+Alt+S']) {
     if (!key) continue;
     try {
       if (globalShortcut.register(key, () => startScreenshotCapture(true))) {
@@ -580,10 +639,8 @@ function createWindow() {
   });
 }
 
-// WICHTIG: Keine setUserAgent-Wechsel mitten in Navigationen (verursachte Haenger bei Redirects!)
-// Stattdessen: saubere HTTP-Header pro Session + konsistentes webview-preload.js + korrekte Popups
 app.on('web-contents-created', (_event, contents) => {
-  configureSessionAntiDetect(contents.session);
+  configureSession(contents.session);
   contents.setUserAgent(CLEAN_UA);
 
   contents.setWindowOpenHandler(({ url }) => {
@@ -597,7 +654,6 @@ app.on('web-contents-created', (_event, contents) => {
           backgroundColor: '#ffffff',
           webPreferences: {
             session: contents.session,
-            preload: WEBVIEW_PRELOAD_PATH,
             contextIsolation: true,
             nodeIntegration: false
           }
@@ -614,9 +670,9 @@ app.on('web-contents-created', (_event, contents) => {
 });
 
 app.whenReady().then(() => {
-  configureSessionAntiDetect(session.defaultSession);
+  configureSession(session.defaultSession);
   currentConfig.providers.forEach((p) => {
-    configureSessionAntiDetect(session.fromPartition(p.partition));
+    configureSession(session.fromPartition(p.partition));
   });
   createWindow();
   setupTray();
@@ -685,8 +741,7 @@ ipcMain.handle('app:get-info', () => ({
   activeHotkey,
   activeScreenshotHotkey,
   isPackaged: app.isPackaged,
-  cleanUA: CLEAN_UA,
-  webviewPreloadUrl: WEBVIEW_PRELOAD_URL
+  cleanUA: CLEAN_UA
 }));
 
 ipcMain.handle('app:quit', () => {
@@ -694,7 +749,7 @@ ipcMain.handle('app:quit', () => {
   app.quit();
 });
 
-// Dediziertes Login-Fenster mit automatischer Ziel-Weiterleitung & Auto-Skip bei Google-Profilbild-Zwischenseite
+// Dediziertes Login-Fenster (Firefox-UA nur aktiv solange dieses Fenster offen ist)
 ipcMain.handle('auth:open-login-window', (_e, { partition, providerId, providerName, providerUrl }) => {
   return new Promise((resolve) => {
     const targetPartition = partition || 'persist:gemini';
@@ -704,7 +759,8 @@ ipcMain.handle('auth:open-login-window', (_e, { partition, providerId, providerN
       ? `https://accounts.google.com/ServiceLogin?continue=${encodeURIComponent(continueUrl)}`
       : continueUrl;
 
-    configureSessionAntiDetect(session.fromPartition(targetPartition));
+    configureSession(session.fromPartition(targetPartition));
+    activeGoogleLoginWindows++;
 
     let passedGoogleLogin = false;
     let resolved = false;
@@ -718,42 +774,35 @@ ipcMain.handle('auth:open-login-window', (_e, { partition, providerId, providerN
       icon: getAppIcon(32),
       webPreferences: {
         partition: targetPartition,
-        preload: WEBVIEW_PRELOAD_PATH,
         contextIsolation: true,
         nodeIntegration: false
       }
     });
 
-    const finish = (autoClosed = false) => {
+    const cleanup = (autoClosed = false) => {
       if (resolved) return;
       resolved = true;
+      activeGoogleLoginWindows = Math.max(0, activeGoogleLoginWindows - 1);
       if (!loginWin.isDestroyed()) loginWin.close();
       resolve({ ok: true, autoClosed });
     };
 
     loginWin.webContents.on('did-navigate', (_ev, navUrl) => {
-      if (GOOGLE_SIGNIN_RE.test(navUrl)) {
+      if (/^https:\/\/accounts\.google\.com\//i.test(navUrl)) {
         passedGoogleLogin = true;
         return;
       }
-      // Google-Nudge-Seiten wie "Profilbild einstellen" / "Daten bestaetigen" (gds.google.com) sofort ueberspringen!
       if (isGemini && passedGoogleLogin && /^https:\/\/(gds|myaccount)\.google\.com\//i.test(navUrl)) {
         loginWin.loadURL(continueUrl);
         return;
       }
-      // Sobald wir nach erfolgreichem Login wieder auf Gemini sind -> Fenster automatisch schliessen
       if (isGemini && passedGoogleLogin && /^https:\/\/gemini\.google\.com\//i.test(navUrl)) {
-        setTimeout(() => finish(true), 600);
+        setTimeout(() => cleanup(true), 600);
       }
     });
 
     loginWin.loadURL(startUrl);
-    loginWin.on('closed', () => {
-      if (!resolved) {
-        resolved = true;
-        resolve({ ok: true, autoClosed: false });
-      }
-    });
+    loginWin.on('closed', () => cleanup(false));
   });
 });
 
@@ -766,7 +815,7 @@ ipcMain.handle('config:save', (_e, newConfig) => {
   currentConfig = migrateConfig(newConfig);
   saveConfigAtomic(currentConfig, false);
   currentConfig.providers.forEach((p) => {
-    configureSessionAntiDetect(session.fromPartition(p.partition));
+    configureSession(session.fromPartition(p.partition));
   });
   if (prevHk !== currentConfig.settings.globalHotkey || prevSnipHk !== currentConfig.settings.screenshotHotkey) {
     registerHotkeys();
@@ -786,10 +835,35 @@ ipcMain.handle('config:reset-selectors', () => {
   return currentConfig;
 });
 
-// ---- Screenshot IPC ----
+ipcMain.handle('config:reset-providers', () => {
+  const customs = currentConfig.providers.filter((p) => !p.builtin);
+  currentConfig.providers = [...clone(DEFAULT_PROVIDERS), ...customs];
+  saveConfigAtomic(currentConfig, true);
+  currentConfig.providers.forEach((p) => {
+    configureSession(session.fromPartition(p.partition));
+  });
+  return currentConfig;
+});
+
+// ---- Screenshot IPC (Pull-basiert + Natives Crop + Natives Webview-Paste) ----
 ipcMain.handle('screenshot:start', () => startScreenshotCapture(true));
 
+ipcMain.handle('snip:get-data', () => {
+  if (!pendingSnip) return null;
+  return { dataUrl: pendingSnip.dataUrl };
+});
+
+ipcMain.on('snip:ready-to-show', () => {
+  if (!snipperWindow || snipperWindow.isDestroyed()) return;
+  if (pendingSnip?.bounds) snipperWindow.setBounds(pendingSnip.bounds);
+  snipperWindow.setAlwaysOnTop(true, 'screen-saver');
+  snipperWindow.show();
+  snipperWindow.focus();
+  snipperWindow.moveTop();
+});
+
 ipcMain.on('snip:cancel', () => {
+  pendingSnip = null;
   closeSnipper();
   if (mainWindow && wasVisibleBeforeSnip) {
     mainWindow.show();
@@ -797,20 +871,39 @@ ipcMain.on('snip:cancel', () => {
   }
 });
 
-ipcMain.on('snip:complete', (_e, dataUrl) => {
+ipcMain.on('snip:complete-rect', (_e, rect) => {
+  const capture = pendingSnip;
+  pendingSnip = null;
   closeSnipper();
   ensureDirs();
 
+  if (!capture || !capture.image || capture.image.isEmpty()) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.webContents.send('screenshot:error', 'Keine Screenshot-Daten vorhanden.');
+    }
+    return;
+  }
+
   try {
-    const img = nativeImage.createFromDataURL(dataUrl);
-    clipboard.writeImage(img);
+    let finalImg = capture.image;
+    if (rect && !rect.full) {
+      const sz = capture.image.getSize();
+      const x = Math.max(0, Math.min(sz.width - 1, Math.round(rect.xRatio * sz.width)));
+      const y = Math.max(0, Math.min(sz.height - 1, Math.round(rect.yRatio * sz.height)));
+      const width = Math.max(1, Math.min(sz.width - x, Math.round(rect.wRatio * sz.width)));
+      const height = Math.max(1, Math.min(sz.height - y, Math.round(rect.hRatio * sz.height)));
+      finalImg = capture.image.crop({ x, y, width, height });
+    }
+
+    clipboard.writeImage(finalImg);
 
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
     const fileName = `screenshot-${stamp}.png`;
     const filePath = path.join(BRIDGE_DIR, fileName);
-    fs.writeFileSync(filePath, img.toPNG());
+    fs.writeFileSync(filePath, finalImg.toPNG());
 
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
@@ -818,13 +911,38 @@ ipcMain.on('snip:complete', (_e, dataUrl) => {
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('screenshot:ready', { fileName, filePath });
         }
-      }, 180);
+      }, 220);
     }
   } catch (err) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
-      mainWindow.webContents.send('screenshot:error', err.message);
+      mainWindow.webContents.send('screenshot:error', err.message || String(err));
     }
+  }
+});
+
+// Natives Chromium-Paste direkt in den Webview-Prozess
+ipcMain.handle('webview:paste', (_e, wcId) => {
+  try {
+    const wc = webContents.fromId(Number(wcId));
+    if (!wc || wc.isDestroyed()) return false;
+    wc.focus();
+    wc.paste();
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('bridge:copy-image-to-clipboard', (_e, filePath) => {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return false;
+    const img = nativeImage.createFromPath(filePath);
+    if (img.isEmpty()) return false;
+    clipboard.writeImage(img);
+    return true;
+  } catch {
+    return false;
   }
 });
 
