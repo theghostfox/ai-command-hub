@@ -38,7 +38,7 @@ function showToast(msg) {
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove('show'), 3400);
+  t._timer = setTimeout(() => t.classList.remove('show'), 3600);
 }
 
 function getEnabledProviders() {
@@ -163,7 +163,6 @@ function syncProvidersUI() {
 
   const enabledIds = new Set(enabledProviders.map((p) => p.id));
 
-  // Deaktivierte oder geloeschte KIs aus dem DOM entladen (spart RAM, Cookies bleiben auf Platte!)
   Object.keys(webviews).forEach((id) => {
     if (!enabledIds.has(id)) {
       $(`pane-${id}`)?.remove();
@@ -179,7 +178,6 @@ function syncProvidersUI() {
     if (enabledProviders.length < 2) splitView = false;
   }
 
-  // Alle Provider im Archiv-Filter erlauben (auch deaktivierte, damit alte Chats auffindbar bleiben)
   config.providers.forEach((p) => {
     const fOpt = document.createElement('option');
     fOpt.value = p.id;
@@ -265,7 +263,6 @@ function syncProvidersUI() {
       zoomLevels[p.id] = 1.0;
       muteState[p.id] = false;
     } else {
-      // Name/URL-Aenderungen uebernehmen
       const pane = $(`pane-${p.id}`);
       const hdr = $(`header-url-${p.id}`);
       if (hdr) hdr.textContent = `${p.name} — ${currentUrls[p.id] || p.url}`;
@@ -324,18 +321,16 @@ function renderLayout() {
   }
 }
 
-// ================= DOM-INJEKTION, IMAGE-PASTE & EXTRAKTION =================
+// ================= NATIVES, VERTRAUENSWUERDIGES EINFUEGEN & SENDEN (isTrusted: true) =================
 async function pasteClipboardImageIntoAI(providerId) {
   const wv = webviews[providerId];
   if (!wv) return false;
   const inputSels = config.selectors.inputs;
 
   try {
-    // 1. Erst das Webview selbst fokussieren (OS-Fokus!)
     wv.focus();
     await new Promise((r) => setTimeout(r, 120));
 
-    // 2. Dann das Eingabefeld im Webview anklicken & fokussieren (per getBoundingClientRect statt offsetParent)
     await wv.executeJavaScript(`
       (function(selectors) {
         for (const sel of selectors) {
@@ -356,7 +351,6 @@ async function pasteClipboardImageIntoAI(providerId) {
 
     await new Promise((r) => setTimeout(r, 100));
 
-    // 3. Natives Chromium-Paste ueber Main-Prozess ausfuehren (funktioniert auch bei globalem document-paste Listener!)
     const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : null;
     if (wcId) {
       const ok = await window.aiHub.pasteIntoWebview(wcId);
@@ -376,63 +370,68 @@ async function injectPromptIntoAI(providerId, text, autoSubmit = false) {
   const inputSels = config.selectors.inputs;
   const btnSels = config.selectors.submitButtons;
 
-  const script = `
-    (async function(promptText, shouldSubmit, inputSelectors, btnSelectors) {
-      let input = null;
-      for (const sel of inputSelectors) {
-        try {
-          const el = document.querySelector(sel);
-          if (!el) continue;
-          const rect = el.getBoundingClientRect();
-          if (rect.width > 10 && rect.height > 10) { input = el; break; }
-        } catch {}
-      }
-      if (!input) return { ok: false, reason: 'Eingabefeld nicht gefunden (eingeloggt?)' };
-
-      input.click();
-      input.focus();
-
-      if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
-        if (setter) setter.call(input, promptText);
-        else input.value = promptText;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-      } else {
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(input);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        document.execCommand('insertText', false, promptText);
-        input.dispatchEvent(new InputEvent('input', { bubbles: true, data: promptText }));
-      }
-
-      if (shouldSubmit) {
-        await new Promise(r => setTimeout(r, 280));
-        let clicked = false;
-        for (const bSel of btnSelectors) {
+  try {
+    // 1. Eingabefeld im Webview lokalisieren, fokussieren & leeren
+    const prep = await wv.executeJavaScript(`
+      (function(inputSelectors) {
+        let input = null;
+        for (const sel of inputSelectors) {
           try {
-            const btn = document.querySelector(bSel);
-            if (!btn || btn.disabled) continue;
-            const rect = btn.getBoundingClientRect();
-            if (rect.width > 5 && rect.height > 5) {
-              btn.click();
-              clicked = true;
-              break;
-            }
+            const el = document.querySelector(sel);
+            if (!el) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width > 10 && rect.height > 10) { input = el; break; }
           } catch {}
         }
-        if (!clicked) {
-          input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+        if (!input) return { ok: false, reason: 'Eingabefeld nicht gefunden (eingeloggt?)' };
+        input.click();
+        input.focus();
+        if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+          input.select();
+        } else {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(input);
+          sel.removeAllRanges();
+          sel.addRange(range);
         }
-      }
-      return { ok: true };
-    })(${JSON.stringify(text)}, ${JSON.stringify(autoSubmit)}, ${JSON.stringify(inputSels)}, ${JSON.stringify(btnSels)});
-  `;
+        return { ok: true };
+      })(${JSON.stringify(inputSels)});
+    `, true);
 
-  try {
-    return await wv.executeJavaScript(script, true);
+    if (!prep || !prep.ok) return prep || { ok: false, reason: 'Eingabefeld nicht gefunden' };
+
+    const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : null;
+    if (!wcId) return { ok: false, reason: 'Webview-ID nicht verfügbar' };
+
+    // 2. Natives insertText ueber Chromium-Main-Prozess (isTrusted: true!)
+    wv.focus();
+    const insRes = await window.aiHub.nativeInjectPrompt({ wcId, text, autoSubmit: false });
+    if (!insRes.ok) return insRes;
+
+    // 3. Falls autoSubmit: Senden-Button-Koordinaten messen & echten OS-Mausklick senden (isTrusted: true!)
+    if (autoSubmit) {
+      await new Promise((r) => setTimeout(r, 260));
+      const clickPoint = await wv.executeJavaScript(`
+        (function(btnSelectors) {
+          for (const bSel of btnSelectors) {
+            try {
+              const btn = document.querySelector(bSel);
+              if (!btn || btn.disabled) continue;
+              const rect = btn.getBoundingClientRect();
+              if (rect.width > 5 && rect.height > 5) {
+                return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+              }
+            } catch {}
+          }
+          return null;
+        })(${JSON.stringify(btnSels)});
+      `, true);
+
+      return await window.aiHub.nativeInjectPrompt({ wcId, text: '', autoSubmit: true, clickPoint });
+    }
+
+    return { ok: true };
   } catch (err) {
     return { ok: false, reason: err.message };
   }
@@ -1040,7 +1039,7 @@ $('btnNotesToFile').addEventListener('click', async () => {
   showToast(`Gespeichert: ${saved.name}`);
 });
 
-// ================= TOPBAR, NAVIGATION, BROADCAST & UPDATER =================
+// ================= TOPBAR, NAVIGATION, POP-OUT, CACHE & BROADCAST =================
 $('btnScreenshotTop').addEventListener('click', async () => {
   const res = await window.aiHub.startScreenshot();
   if (res && !res.ok && res.error) showToast(`Screenshot-Fehler: ${res.error}`);
@@ -1070,6 +1069,36 @@ $('btnHome').addEventListener('click', () => {
     webviews[primaryId].loadURL(p.url);
     showToast(`Lade ${p.name}-Startseite...`);
   }
+});
+
+$('btnPopout').addEventListener('click', async () => {
+  const p = getProvider(primaryId);
+  if (!p) return;
+  await window.aiHub.openPopout({
+    id: p.id,
+    name: p.name,
+    url: currentUrls[p.id] || p.url,
+    partition: p.partition
+  });
+  showToast(`🪟 ${p.name} im echten Top-Level-Fenster geöffnet`);
+});
+
+$('btnCleanCache').addEventListener('click', async () => {
+  const p = getProvider(primaryId);
+  if (!p) return;
+  const res = await window.aiHub.clearCacheAndSW(p.partition);
+  if (res.ok) {
+    webviews[primaryId]?.loadURL(p.url);
+    showToast(`🧹 Cache & Service Worker für ${p.name} geleert (Login bleibt erhalten)`);
+  } else {
+    showToast(`Fehler beim Leeren: ${res.error}`);
+  }
+});
+
+$('btnDevTools').addEventListener('click', async () => {
+  const wv = webviews[primaryId];
+  const wcId = typeof wv?.getWebContentsId === 'function' ? wv.getWebContentsId() : null;
+  if (wcId) await window.aiHub.openDevTools(wcId);
 });
 
 $('urlBar').addEventListener('keydown', (e) => {
@@ -1201,17 +1230,37 @@ function renderProviderManager() {
     row.innerHTML = `
       <input type="checkbox" data-field="enabled" ${p.enabled !== false ? 'checked' : ''} title="In Seitenleiste aktivieren/deaktivieren" style="width:auto;" />
       <input type="color" data-field="color" value="${escapeHtml(p.color || '#6366f1')}" title="Farbpunkt" />
-      <input type="text" data-field="name" value="${escapeHtml(p.name)}" placeholder="Name" style="max-width:140px;" />
+      <input type="text" data-field="name" value="${escapeHtml(p.name)}" placeholder="Name" style="max-width:130px;" />
       <input type="url" data-field="url" value="${escapeHtml(p.url)}" placeholder="https://..." />
+      <button class="btn btn-small" data-clean title="Cache & Service Worker leeren (Login bleibt)">🧹</button>
+      <button class="btn btn-small btn-warn" data-reset-sess title="Kompletten Login/Cookies NUR für diese KI zurücksetzen">🔄</button>
       <button class="btn btn-small" data-up title="Nach oben" ${idx === 0 ? 'disabled' : ''}>↑</button>
       <button class="btn btn-small" data-down title="Nach unten" ${idx === config.providers.length - 1 ? 'disabled' : ''}>↓</button>
       ${p.builtin
-        ? '<span style="font-size:10px;color:var(--muted);width:26px;text-align:center;" title="Standard-KI (per Haken links deaktivierbar)">Std</span>'
+        ? '<span style="font-size:10px;color:var(--muted);width:24px;text-align:center;" title="Standard-KI">Std</span>'
         : '<button class="btn btn-small btn-danger" data-del title="Eigene KI löschen">×</button>'}
     `;
 
     row.querySelector('[data-field="enabled"]').addEventListener('change', (e) => {
       row.classList.toggle('disabled', !e.target.checked);
+    });
+
+    row.querySelector('[data-clean]').addEventListener('click', async () => {
+      const res = await window.aiHub.clearCacheAndSW(p.partition);
+      if (res.ok) {
+        webviews[p.id]?.loadURL(p.url);
+        showToast(`🧹 Cache & SW für ${p.name} geleert`);
+      }
+    });
+
+    row.querySelector('[data-reset-sess]').addEventListener('click', async () => {
+      const ok = confirm(`Cookies & Login wirklich NUR für „${p.name}“ zurücksetzen? (Alle anderen KIs bleiben eingeloggt.)`);
+      if (!ok) return;
+      const res = await window.aiHub.resetFullSession(p.partition);
+      if (res.ok) {
+        webviews[p.id]?.loadURL(p.url);
+        showToast(`🔄 Session für ${p.name} komplett zurückgesetzt – jetzt frisch einloggen`);
+      }
     });
 
     row.querySelector('[data-up]')?.addEventListener('click', () => {
@@ -1393,6 +1442,11 @@ function setupTabs() {
 
 function setupShortcuts() {
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'F12') {
+      e.preventDefault();
+      $('btnDevTools').click();
+      return;
+    }
     if (e.ctrlKey && !e.shiftKey && !e.altKey) {
       if (e.key >= '1' && e.key <= '9') {
         const p = getEnabledProviders()[Number(e.key) - 1];

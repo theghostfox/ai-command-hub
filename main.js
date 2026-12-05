@@ -34,8 +34,7 @@ app.setPath('userData', DATA_DIR);
 const APP_VERSION = require('./package.json').version;
 const SCHEMA_VERSION = 5;
 const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
-// Firefox-UA wird NUR temporaer im expliziten Login-Fenster fuer interaktive Google-Login-Seiten genutzt,
-// NIEMALS fuer RotateCookies/ListAccounts im Gemini-Betrieb (behebt Gemini-Fehler 1211!).
+// Firefox-UA wird NUR temporaer im expliziten Login-Fenster fuer interaktive Google-Login-Seiten genutzt.
 const FIREFOX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0';
 const GOOGLE_INTERACTIVE_LOGIN_RE = /^https:\/\/accounts\.google\.com\/(ServiceLogin|v3\/signin|signin|InteractiveLogin|AccountChooser|o\/oauth2|AddSession)/i;
 
@@ -54,9 +53,8 @@ let bridgeWatcher = null;
 let watchDebounce = null;
 let wasVisibleBeforeSnip = true;
 let activeGoogleLoginWindows = 0;
-
-// Aktuelle Bildschirmaufnahme fuer pixelgenaues Native-Crop
 let pendingSnip = null;
+const popoutWindows = new Map();
 
 // ================= 2. DEFAULT-KONFIGURATION & MIGRATION =================
 const DEFAULT_SELECTORS = {
@@ -165,7 +163,6 @@ function normalizeProviders(list) {
       enabled: p.enabled !== false
     }));
   if (cleaned.length === 0) return clone(DEFAULT_PROVIDERS);
-  // Mindestens eine KI muss aktiviert sein
   if (!cleaned.some((p) => p.enabled)) cleaned[0].enabled = true;
   return cleaned;
 }
@@ -239,60 +236,57 @@ function saveConfigAtomic(cfg, makeBackup = false) {
 
 let currentConfig = loadConfig();
 
-// Native Chromium-Flags (kein JS-Prototype-Tampering -> BotGuard / Gemini 1211 bleibt sauber!)
+// Native Chromium-Flags
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 if (currentConfig.settings.disableWebAuthn !== false) {
   app.commandLine.appendSwitch('disable-features', 'WebAuthentication');
 }
 
-// ================= 2b. SAUBERE SESSION-KONFIGURATION =================
+// ================= 2b. SAUBERE SESSION-KONFIGURATION (ZERO-TAMPER IM NORMALBETRIEB) =================
+const ALLOWED_PERMISSIONS = new Set([
+  'clipboard-read',
+  'clipboard-sanitized-write',
+  'media',
+  'notifications',
+  'fullscreen',
+  'pointerLock',
+  'storage-access',
+  'top-level-storage-access',
+  'mediaKeySystem',
+  'idle-detection'
+]);
+
 function configureSession(ses) {
   if (!ses || ses.__aiHubConfigured) return;
   ses.__aiHubConfigured = true;
   ses.setUserAgent(CLEAN_UA);
 
-  // Erlaubt Clipboard, Mikrofon/Spracheingabe & Vollbild in den KI-Tabs
+  // Erlaubt explizit auch storage-access / top-level-storage-access (wichtig fuer Google-Subdomains & WAA!)
   ses.setPermissionRequestHandler((_wc, permission, callback) => {
-    const allowed = new Set([
-      'clipboard-read',
-      'clipboard-sanitized-write',
-      'media',
-      'notifications',
-      'fullscreen',
-      'pointerLock'
-    ]);
-    callback(allowed.has(permission));
+    callback(ALLOWED_PERMISSIONS.has(permission));
   });
 
-  const major = (process.versions.chrome || '134').split('.')[0];
-  const chromeChUa = `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`;
-  const chromeChUaFull = `"Google Chrome";v="${process.versions.chrome}", "Chromium";v="${process.versions.chrome}", "Not_A Brand";v="24.0.0.0"`;
+  ses.setPermissionCheckHandler((_wc, permission) => {
+    if (permission === 'storage-access' || permission === 'top-level-storage-access') return true;
+    return ALLOWED_PERMISSIONS.has(permission);
+  });
 
+  // Normalbetrieb: KEINERLEI Header-Manipulation (100% konsistente native Chromium-Header).
+  // Nur solange das separate Login-Fenster geoeffnet ist, greift der Firefox-Kompatibilitaetsmodus auf Google-Login-Seiten.
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
-    const headers = { ...details.requestHeaders };
-    // Firefox-UA NUR waehrend das explizite Login-Fenster geoeffnet ist & NUR auf interaktiven Login-Seiten!
-    // Hintergrund-Calls wie accounts.google.com/RotateCookies bleiben zu 100% natives Chrome -> kein Fehler 1211.
-    const useFirefoxForLogin = activeGoogleLoginWindows > 0 && GOOGLE_INTERACTIVE_LOGIN_RE.test(details.url);
+    if (activeGoogleLoginWindows === 0 || !GOOGLE_INTERACTIVE_LOGIN_RE.test(details.url)) {
+      callback({ cancel: false });
+      return;
+    }
 
+    const headers = { ...details.requestHeaders };
     for (const key of Object.keys(headers)) {
       const lower = key.toLowerCase();
-      if (lower === 'x-requested-with') {
+      if (lower === 'x-requested-with' || lower.startsWith('sec-ch-ua') || lower === 'user-agent') {
         delete headers[key];
-      } else if (useFirefoxForLogin && lower.startsWith('sec-ch-ua')) {
-        delete headers[key];
-      } else if (!useFirefoxForLogin && lower === 'sec-ch-ua' && /electron/i.test(String(headers[key]))) {
-        headers[key] = chromeChUa;
-      } else if (!useFirefoxForLogin && lower === 'sec-ch-ua-full-version-list' && /electron/i.test(String(headers[key]))) {
-        headers[key] = chromeChUaFull;
       }
     }
-
-    if (useFirefoxForLogin) {
-      headers['User-Agent'] = FIREFOX_UA;
-    } else if (/electron/i.test(String(headers['User-Agent'] || ''))) {
-      headers['User-Agent'] = CLEAN_UA;
-    }
-
+    headers['User-Agent'] = FIREFOX_UA;
     callback({ cancel: false, requestHeaders: headers });
   });
 }
@@ -354,7 +348,7 @@ function getAppIcon(size = 16) {
   return nativeImage.createFromBitmap(buf, { width: size, height: size });
 }
 
-// ================= 4. SCREENSHOT-TO-AI OVERLAY (ROBUST + NATIVE CROP) =================
+// ================= 4. SCREENSHOT-TO-AI OVERLAY =================
 async function captureScreenForDisplay(display) {
   const sf = display.scaleFactor || 1;
   const attempts = [
@@ -389,7 +383,6 @@ async function startScreenshotCapture(hideMainFirst = true) {
   wasVisibleBeforeSnip = mainWindow ? mainWindow.isVisible() : false;
   if (hideMainFirst && mainWindow && wasVisibleBeforeSnip) {
     mainWindow.hide();
-    // Windows 11 Ausblend-Animation abwarten
     await new Promise((r) => setTimeout(r, 300));
   }
 
@@ -458,7 +451,7 @@ function closeSnipper() {
   snipperWindow = null;
 }
 
-// ================= 5. AUTO-UPDATER (GITHUB RELEASES) =================
+// ================= 5. AUTO-UPDATER =================
 function sendUpdaterStatus(payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('updater:status', payload);
@@ -749,7 +742,112 @@ ipcMain.handle('app:quit', () => {
   app.quit();
 });
 
-// Dediziertes Login-Fenster (Firefox-UA nur aktiv solange dieses Fenster offen ist)
+// ---- Session-Diagnose, Cache/SW-Bereinigung, Pop-out & DevTools ----
+ipcMain.handle('session:clear-cache-sw', async (_e, partition) => {
+  if (!partition) return { ok: false };
+  try {
+    const ses = session.fromPartition(partition);
+    await ses.clearCache();
+    await ses.clearStorageData({
+      storages: ['serviceworkers', 'cachestorage', 'shadercache', 'indexdb', 'localstorage']
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+ipcMain.handle('session:reset-full', async (_e, partition) => {
+  if (!partition) return { ok: false };
+  try {
+    const ses = session.fromPartition(partition);
+    await ses.clearCache();
+    await ses.clearStorageData();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// Oeffnet die aktive KI in einem echten Top-Level-BrowserWindow (kein <webview> GuestView!) mit derselben Session
+ipcMain.handle('provider:open-popout', (_e, { id, name, url, partition }) => {
+  const key = id || partition;
+  const existing = popoutWindows.get(key);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return { ok: true };
+  }
+
+  configureSession(session.fromPartition(partition));
+
+  const win = new BrowserWindow({
+    width: 1220,
+    height: 860,
+    backgroundColor: '#0f1117',
+    title: `${name || 'KI'} — Pop-out (Echtes Chromium-Fenster)`,
+    icon: getAppIcon(32),
+    webPreferences: {
+      partition,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  win.setMenuBarVisibility(false);
+  win.loadURL(url);
+  popoutWindows.set(key, win);
+  win.on('closed', () => popoutWindows.delete(key));
+  return { ok: true };
+});
+
+ipcMain.handle('webview:open-devtools', (_e, wcId) => {
+  try {
+    const wc = webContents.fromId(Number(wcId));
+    if (!wc || wc.isDestroyed()) return false;
+    wc.openDevTools({ mode: 'detach' });
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+// Natives, vertrauenswuerdiges Text-Einfuegen & Senden (isTrusted: true fuer Google BotGuard!)
+ipcMain.handle('webview:native-inject', async (_e, { wcId, text, autoSubmit, clickPoint }) => {
+  try {
+    const wc = webContents.fromId(Number(wcId));
+    if (!wc || wc.isDestroyed()) return { ok: false, reason: 'Webview-Prozess nicht gefunden' };
+
+    wc.focus();
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Natives Chromium CommitText -> erzeugt echte isTrusted:true Input-Events
+    await wc.insertText(String(text || ''));
+
+    if (autoSubmit) {
+      await new Promise((r) => setTimeout(r, 260));
+      if (clickPoint && Number.isFinite(clickPoint.x) && Number.isFinite(clickPoint.y)) {
+        const x = Math.round(clickPoint.x);
+        const y = Math.round(clickPoint.y);
+        wc.sendInputEvent({ type: 'mouseMove', x, y });
+        await new Promise((r) => setTimeout(r, 40));
+        wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+        await new Promise((r) => setTimeout(r, 40));
+        wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+      } else {
+        wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+        wc.sendInputEvent({ type: 'char', keyCode: 'Return' });
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+      }
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+});
+
+// Dediziertes Login-Fenster
 ipcMain.handle('auth:open-login-window', (_e, { partition, providerId, providerName, providerUrl }) => {
   return new Promise((resolve) => {
     const targetPartition = partition || 'persist:gemini';
@@ -845,7 +943,7 @@ ipcMain.handle('config:reset-providers', () => {
   return currentConfig;
 });
 
-// ---- Screenshot IPC (Pull-basiert + Natives Crop + Natives Webview-Paste) ----
+// ---- Screenshot IPC ----
 ipcMain.handle('screenshot:start', () => startScreenshotCapture(true));
 
 ipcMain.handle('snip:get-data', () => {
@@ -921,7 +1019,6 @@ ipcMain.on('snip:complete-rect', (_e, rect) => {
   }
 });
 
-// Natives Chromium-Paste direkt in den Webview-Prozess
 ipcMain.handle('webview:paste', (_e, wcId) => {
   try {
     const wc = webContents.fromId(Number(wcId));

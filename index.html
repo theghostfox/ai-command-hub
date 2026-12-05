@@ -109,13 +109,13 @@
       justify-content: space-between;
       padding: 0 10px;
       font-size: 12px;
-      gap: 8px;
+      gap: 6px;
     }
     .topbar-group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
     .url-bar {
       flex: 1;
-      min-width: 140px;
-      max-width: 440px;
+      min-width: 110px;
+      max-width: 380px;
       background: var(--bg);
       border: 1px solid var(--border);
       color: var(--muted);
@@ -383,7 +383,7 @@
     <aside class="sidebar">
       <div class="brand">
         <span>⚡ AI Hub</span>
-        <span class="badge" id="verBadge">v3.0.3</span>
+        <span class="badge" id="verBadge">v3.0.4</span>
       </div>
       <div id="aiNav"></div>
       <div class="sidebar-footer">
@@ -400,12 +400,15 @@
     <div class="stage-wrap">
       <div class="topbar">
         <div class="topbar-group">
-          <span id="activeLabel" style="font-weight:600;margin-right:4px;">ChatGPT</span>
+          <span id="activeLabel" style="font-weight:600;margin-right:3px;">ChatGPT</span>
           <button class="btn btn-small" id="btnBack" title="Zurück">←</button>
           <button class="btn btn-small" id="btnForward" title="Vorwärts">→</button>
           <button class="btn btn-small" id="btnReload" title="Neu laden">↺</button>
           <button class="btn btn-small" id="btnHome" title="Direkt zur KI-Startseite springen">🏠</button>
-          <button class="btn btn-small" id="btnLoginWin" title="Separates Login-Fenster für aktuelle KI öffnen">🔑 Login</button>
+          <button class="btn btn-small" id="btnLoginWin" title="Separates Login-Fenster für aktuelle KI öffnen">🔑</button>
+          <button class="btn btn-small" id="btnPopout" title="Aktive KI als echtes Top-Level-Fenster öffnen (umgeht Webview-Probleme wie Gemini 1211)">🪟</button>
+          <button class="btn btn-small" id="btnCleanCache" title="Cache & Service Worker dieser KI leeren (behebt hängende Sessions ohne Logout)">🧹</button>
+          <button class="btn btn-small" id="btnDevTools" title="DevTools (Netzwerk/Konsole) für aktive KI öffnen (F12)">🛠️</button>
         </div>
         <input type="text" id="urlBar" class="url-bar" placeholder="https://..." title="Aktuelle URL (Enter zum Aufrufen)" />
         <div class="topbar-group">
@@ -573,7 +576,6 @@
         <button class="btn btn-small" id="btnCloseSettings">✕</button>
       </div>
       <div class="modal-body">
-        <!-- ALLE KIS BEARBEITEN / DEAKTIVIEREN / SORTIEREN -->
         <div class="card">
           <div class="row" style="justify-content:space-between;">
             <h3>🌐 KIs in der Seitenleiste (bearbeiten, deaktivieren, sortieren)</h3>
@@ -583,7 +585,7 @@
             </div>
           </div>
           <div style="font-size:11px;color:var(--muted);">
-            Deaktivierte KIs werden ausgeblendet und entladen (spart RAM), deine Logins bleiben aber gespeichert.
+            Deaktivierte KIs werden ausgeblendet und entladen (spart RAM), deine Logins bleiben gespeichert. Mit <strong>🧹</strong> leerst du Cache/SW (ohne Logout), mit <strong>🔄</strong> setzt du nur das Login dieser KI komplett zurück.
           </div>
           <div class="list-box" id="providerManagerList"></div>
           <div class="row" style="margin-top:4px;padding-top:6px;border-top:1px solid var(--border);">

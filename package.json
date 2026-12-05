@@ -1,6 +1,6 @@
 {
   "name": "ai-command-hub",
-  "version": "3.0.3",
+  "version": "3.0.4",
   "author": "AI Command Hub",
   "description": "Multi-AI Desktop Hub fuer ChatGPT, Claude, Gemini & Grok mit Screenshot-to-AI, Chat-Archiv, Handoff & Auto-Updater",
   "main": "main.js",

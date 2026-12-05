@@ -5,12 +5,19 @@ contextBridge.exposeInMainWorld('aiHub', {
   quitApp: () => ipcRenderer.invoke('app:quit'),
   openLoginWindow: (payload) => ipcRenderer.invoke('auth:open-login-window', payload),
 
+  // Session-Hilfe, Pop-out & DevTools
+  clearCacheAndSW: (partition) => ipcRenderer.invoke('session:clear-cache-sw', partition),
+  resetFullSession: (partition) => ipcRenderer.invoke('session:reset-full', partition),
+  openPopout: (payload) => ipcRenderer.invoke('provider:open-popout', payload),
+  openDevTools: (wcId) => ipcRenderer.invoke('webview:open-devtools', wcId),
+  nativeInjectPrompt: (payload) => ipcRenderer.invoke('webview:native-inject', payload),
+
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),
   resetSelectors: () => ipcRenderer.invoke('config:reset-selectors'),
   resetProviders: () => ipcRenderer.invoke('config:reset-providers'),
 
-  // Screenshot-to-AI (Pull-basiert + Natives Crop)
+  // Screenshot-to-AI
   startScreenshot: () => ipcRenderer.invoke('screenshot:start'),
   getPendingSnip: () => ipcRenderer.invoke('snip:get-data'),
   snipReadyToShow: () => ipcRenderer.send('snip:ready-to-show'),
