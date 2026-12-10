@@ -12,6 +12,11 @@ contextBridge.exposeInMainWorld('aiHub', {
   openDevTools: (wcId) => ipcRenderer.invoke('webview:open-devtools', wcId),
   nativeInjectPrompt: (payload) => ipcRenderer.invoke('webview:native-inject', payload),
 
+  // Cross-Check Workflow
+  runCrossCheck: (payload) => ipcRenderer.invoke('crosscheck:run', payload),
+  cancelCrossCheck: (runId) => ipcRenderer.invoke('crosscheck:cancel', runId),
+  onCrossCheckProgress: (cb) => ipcRenderer.on('crosscheck:progress', (_e, data) => cb(data)),
+
   getConfig: () => ipcRenderer.invoke('config:get'),
   saveConfig: (cfg) => ipcRenderer.invoke('config:save', cfg),
   resetSelectors: () => ipcRenderer.invoke('config:reset-selectors'),

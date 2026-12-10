@@ -34,7 +34,6 @@ app.setPath('userData', DATA_DIR);
 const APP_VERSION = require('./package.json').version;
 const SCHEMA_VERSION = 5;
 const CLEAN_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
-// Firefox-UA wird NUR temporaer im expliziten Login-Fenster fuer interaktive Google-Login-Seiten genutzt.
 const FIREFOX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0';
 const GOOGLE_INTERACTIVE_LOGIN_RE = /^https:\/\/accounts\.google\.com\/(ServiceLogin|v3\/signin|signin|InteractiveLogin|AccountChooser|o\/oauth2|AddSession)/i;
 
@@ -55,6 +54,9 @@ let wasVisibleBeforeSnip = true;
 let activeGoogleLoginWindows = 0;
 let pendingSnip = null;
 const popoutWindows = new Map();
+
+// Cross-Check Laufzeit-State (Schutz vor parallelen Doppel-Runs + gezielter Abbruch)
+let activeCrossCheck = null;
 
 // ================= 2. DEFAULT-KONFIGURATION & MIGRATION =================
 const DEFAULT_SELECTORS = {
@@ -236,13 +238,12 @@ function saveConfigAtomic(cfg, makeBackup = false) {
 
 let currentConfig = loadConfig();
 
-// Native Chromium-Flags
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 if (currentConfig.settings.disableWebAuthn !== false) {
   app.commandLine.appendSwitch('disable-features', 'WebAuthentication');
 }
 
-// ================= 2b. SAUBERE SESSION-KONFIGURATION (ZERO-TAMPER IM NORMALBETRIEB) =================
+// ================= 2b. SAUBERE SESSION-KONFIGURATION =================
 const ALLOWED_PERMISSIONS = new Set([
   'clipboard-read',
   'clipboard-sanitized-write',
@@ -261,7 +262,6 @@ function configureSession(ses) {
   ses.__aiHubConfigured = true;
   ses.setUserAgent(CLEAN_UA);
 
-  // Erlaubt explizit auch storage-access / top-level-storage-access (wichtig fuer Google-Subdomains & WAA!)
   ses.setPermissionRequestHandler((_wc, permission, callback) => {
     callback(ALLOWED_PERMISSIONS.has(permission));
   });
@@ -271,8 +271,6 @@ function configureSession(ses) {
     return ALLOWED_PERMISSIONS.has(permission);
   });
 
-  // Normalbetrieb: KEINERLEI Header-Manipulation (100% konsistente native Chromium-Header).
-  // Nur solange das separate Login-Fenster geoeffnet ist, greift der Firefox-Kompatibilitaetsmodus auf Google-Login-Seiten.
   ses.webRequest.onBeforeSendHeaders((details, callback) => {
     if (activeGoogleLoginWindows === 0 || !GOOGLE_INTERACTIVE_LOGIN_RE.test(details.url)) {
       callback({ cancel: false });
@@ -769,7 +767,6 @@ ipcMain.handle('session:reset-full', async (_e, partition) => {
   }
 });
 
-// Oeffnet die aktive KI in einem echten Top-Level-BrowserWindow (kein <webview> GuestView!) mit derselben Session
 ipcMain.handle('provider:open-popout', (_e, { id, name, url, partition }) => {
   const key = id || partition;
   const existing = popoutWindows.get(key);
@@ -813,7 +810,7 @@ ipcMain.handle('webview:open-devtools', (_e, wcId) => {
   }
 });
 
-// Natives, vertrauenswuerdiges Text-Einfuegen & Senden (isTrusted: true fuer Google BotGuard!)
+// Natives, vertrauenswuerdiges Text-Einfuegen & Senden (isTrusted: true)
 ipcMain.handle('webview:native-inject', async (_e, { wcId, text, autoSubmit, clickPoint }) => {
   try {
     const wc = webContents.fromId(Number(wcId));
@@ -822,8 +819,9 @@ ipcMain.handle('webview:native-inject', async (_e, { wcId, text, autoSubmit, cli
     wc.focus();
     await new Promise((r) => setTimeout(r, 60));
 
-    // Natives Chromium CommitText -> erzeugt echte isTrusted:true Input-Events
-    await wc.insertText(String(text || ''));
+    if (text) {
+      await wc.insertText(String(text));
+    }
 
     if (autoSubmit) {
       await new Promise((r) => setTimeout(r, 260));
@@ -845,6 +843,311 @@ ipcMain.handle('webview:native-inject', async (_e, { wcId, text, autoSubmit, cli
   } catch (err) {
     return { ok: false, reason: err.message };
   }
+});
+
+// ================= 8b. AUTOMATISIERTER CROSS-CHECK-WORKFLOW (IPC + MUTATION OBSERVER) =================
+function sendCrossCheckProgress(runId, phase, message) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('crosscheck:progress', { runId, phase, message });
+  }
+}
+
+ipcMain.handle('crosscheck:run', async (_e, { runId, targetWcId, promptText }) => {
+  if (activeCrossCheck) {
+    return { ok: false, reason: 'Es läuft bereits ein Cross-Check. Bitte warten oder zuerst abbrechen.' };
+  }
+
+  const wc = webContents.fromId(Number(targetWcId));
+  if (!wc || wc.isDestroyed()) {
+    return { ok: false, reason: 'Ziel-KI ist nicht geladen (bitte Zielmodell einmal öffnen/einloggen).' };
+  }
+
+  const runState = { runId, targetWcId: Number(targetWcId), aborted: false };
+  activeCrossCheck = runState;
+
+  const inputSels = currentConfig.selectors.inputs;
+  const btnSels = currentConfig.selectors.submitButtons;
+  const respSels = currentConfig.selectors.responses;
+
+  try {
+    sendCrossCheckProgress(runId, 'injecting', 'Übergebe Prüf-Prompt an Ziel-KI...');
+
+    // 1. Baseline-Antworten zaehlen & Eingabefeld vorbereiten
+    const prep = await wc.executeJavaScript(`
+      (function(inputSelectors, respSelectors) {
+        function getAllResponses() {
+          for (const sel of respSelectors) {
+            try {
+              const nodes = Array.from(document.querySelectorAll(sel))
+                .filter(el => el.innerText && el.innerText.trim().length > 0);
+              if (nodes.length > 0) return nodes;
+            } catch {}
+          }
+          return [];
+        }
+
+        let input = null;
+        for (const sel of inputSelectors) {
+          try {
+            const el = document.querySelector(sel);
+            if (!el) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width > 10 && rect.height > 10) { input = el; break; }
+          } catch {}
+        }
+        if (!input) return { ok: false, reason: 'Eingabefeld der Ziel-KI nicht gefunden (eingeloggt?)' };
+
+        const existing = getAllResponses();
+        const baselineCount = existing.length;
+        const baselineLastText = baselineCount > 0 ? existing[baselineCount - 1].innerText.trim() : '';
+
+        input.click();
+        input.focus();
+        if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+          input.select();
+        } else {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(input);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+
+        return { ok: true, baselineCount, baselineLastText };
+      })(${JSON.stringify(inputSels)}, ${JSON.stringify(respSels)});
+    `, true);
+
+    if (runState.aborted) return { ok: false, aborted: true, reason: 'Abgebrochen' };
+    if (!prep || !prep.ok) {
+      return { ok: false, reason: prep?.reason || 'Eingabefeld nicht bereit' };
+    }
+
+    // 2. Natives insertText (isTrusted: true) + OS-Click auf Senden
+    wc.focus();
+    await new Promise((r) => setTimeout(r, 60));
+    await wc.insertText(String(promptText || ''));
+    if (runState.aborted) return { ok: false, aborted: true, reason: 'Abgebrochen' };
+
+    await new Promise((r) => setTimeout(r, 280));
+    const clickPoint = await wc.executeJavaScript(`
+      (function(btnSelectors) {
+        for (const bSel of btnSelectors) {
+          try {
+            const btn = document.querySelector(bSel);
+            if (!btn || btn.disabled) continue;
+            const rect = btn.getBoundingClientRect();
+            if (rect.width > 5 && rect.height > 5) {
+              return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            }
+          } catch {}
+        }
+        return null;
+      })(${JSON.stringify(btnSels)});
+    `, true);
+
+    if (runState.aborted) return { ok: false, aborted: true, reason: 'Abgebrochen' };
+
+    if (clickPoint && Number.isFinite(clickPoint.x) && Number.isFinite(clickPoint.y)) {
+      const x = Math.round(clickPoint.x);
+      const y = Math.round(clickPoint.y);
+      wc.sendInputEvent({ type: 'mouseMove', x, y });
+      await new Promise((r) => setTimeout(r, 40));
+      wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 40));
+      wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    } else {
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+      wc.sendInputEvent({ type: 'char', keyCode: 'Return' });
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+    }
+
+    sendCrossCheckProgress(runId, 'streaming', 'Modell B prüft und streamt Ergebnis (MutationObserver aktiv)...');
+
+    // 3. Zuverlaessige Streaming-Ende-Erkennung per MutationObserver + Stabilitaets-Timeout
+    const watchResult = await wc.executeJavaScript(`
+      new Promise((resolve) => {
+        const respSelectors = ${JSON.stringify(respSels)};
+        const baselineCount = ${JSON.stringify(prep.baselineCount)};
+        const baselineLastText = ${JSON.stringify(prep.baselineLastText)};
+        const currentRunId = ${JSON.stringify(runId)};
+
+        window.__aiHubCrossCheckControl = { runId: currentRunId, cancelled: false };
+
+        function getLatestNode() {
+          for (const sel of respSelectors) {
+            try {
+              const nodes = Array.from(document.querySelectorAll(sel))
+                .filter(el => el.innerText && el.innerText.trim().length > 0);
+              if (nodes.length > baselineCount) {
+                return nodes[nodes.length - 1];
+              }
+              if (nodes.length === baselineCount && nodes.length > 0) {
+                const candidate = nodes[nodes.length - 1];
+                const txt = candidate.innerText.trim();
+                if (txt !== baselineLastText && txt.length > 0) {
+                  return candidate;
+                }
+              }
+            } catch {}
+          }
+          return null;
+        }
+
+        function isStillStreaming(node) {
+          if (node) {
+            if (node.getAttribute('data-is-streaming') === 'true') return true;
+            if (node.closest('[data-is-streaming="true"]')) return true;
+          }
+          const stopSelectors = [
+            'button[data-testid="stop-button"]',
+            'button[aria-label*="Stop" i]',
+            'button[aria-label*="Anhalten" i]',
+            'button[aria-label*="Stopp" i]',
+            '.stop-button'
+          ];
+          for (const s of stopSelectors) {
+            try {
+              const btn = document.querySelector(s);
+              if (btn) {
+                const r = btn.getBoundingClientRect();
+                if (r.width > 5 && r.height > 5 && !btn.disabled) return true;
+              }
+            } catch {}
+          }
+          return false;
+        }
+
+        let finished = false;
+        let stabilityTimer = null;
+        let pollTimer = null;
+        let hardTimeout = null;
+        let lastObservedText = '';
+
+        const observer = new MutationObserver(() => {
+          checkProgress();
+        });
+
+        function cleanup(payload) {
+          if (finished) return;
+          finished = true;
+          clearTimeout(stabilityTimer);
+          clearInterval(pollTimer);
+          clearTimeout(hardTimeout);
+          observer.disconnect();
+          resolve(payload);
+        }
+
+        function scheduleStabilityCheck(currentText) {
+          clearTimeout(stabilityTimer);
+          stabilityTimer = setTimeout(() => {
+            if (window.__aiHubCrossCheckControl?.cancelled) {
+              cleanup({ ok: false, aborted: true, reason: 'Abgebrochen' });
+              return;
+            }
+            const node = getLatestNode();
+            const latestText = node ? node.innerText.trim() : currentText;
+            if (latestText !== currentText || isStillStreaming(node)) {
+              lastObservedText = latestText;
+              scheduleStabilityCheck(latestText);
+              return;
+            }
+            if (latestText.length > 0) {
+              cleanup({ ok: true, rawText: latestText });
+            }
+          }, 2200);
+        }
+
+        function checkProgress() {
+          if (window.__aiHubCrossCheckControl?.cancelled) {
+            cleanup({ ok: false, aborted: true, reason: 'Abgebrochen' });
+            return;
+          }
+          const node = getLatestNode();
+          if (!node) return;
+          const text = node.innerText.trim();
+          if (!text) return;
+
+          if (text !== lastObservedText) {
+            lastObservedText = text;
+            scheduleStabilityCheck(text);
+          } else if (!stabilityTimer && !isStillStreaming(node)) {
+            scheduleStabilityCheck(text);
+          }
+        }
+
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          characterData: true
+        });
+
+        pollTimer = setInterval(checkProgress, 450);
+
+        hardTimeout = setTimeout(() => {
+          const node = getLatestNode();
+          const partial = node ? node.innerText.trim() : lastObservedText;
+          if (partial && partial.length > 0) {
+            cleanup({ ok: true, rawText: partial, timedOut: true });
+          } else {
+            cleanup({ ok: false, reason: 'Zeitüberschreitung: Ziel-KI hat nicht rechtzeitig geantwortet.' });
+          }
+        }, 120000);
+      });
+    `, true);
+
+    if (runState.aborted || watchResult?.aborted) {
+      return { ok: false, aborted: true, reason: 'Cross-Check wurde abgebrochen.' };
+    }
+    if (!watchResult || !watchResult.ok) {
+      return { ok: false, reason: watchResult?.reason || 'Keine Antwort extrahiert.' };
+    }
+
+    return {
+      ok: true,
+      rawText: watchResult.rawText,
+      timedOut: !!watchResult.timedOut
+    };
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  } finally {
+    if (activeCrossCheck && activeCrossCheck.runId === runId) {
+      activeCrossCheck = null;
+    }
+  }
+});
+
+ipcMain.handle('crosscheck:cancel', async (_e, runId) => {
+  if (!activeCrossCheck) return { ok: true };
+  if (runId && activeCrossCheck.runId !== runId) return { ok: true };
+
+  const current = activeCrossCheck;
+  current.aborted = true;
+  activeCrossCheck = null;
+
+  try {
+    const wc = webContents.fromId(current.targetWcId);
+    if (wc && !wc.isDestroyed()) {
+      await wc.executeJavaScript(`
+        (function() {
+          if (window.__aiHubCrossCheckControl) {
+            window.__aiHubCrossCheckControl.cancelled = true;
+          }
+          const stopSelectors = [
+            'button[data-testid="stop-button"]',
+            'button[aria-label*="Stop" i]',
+            'button[aria-label*="Anhalten" i]',
+            '.stop-button'
+          ];
+          for (const s of stopSelectors) {
+            const btn = document.querySelector(s);
+            if (btn && !btn.disabled) { btn.click(); break; }
+          }
+        })();
+      `, true);
+    }
+  } catch {}
+
+  return { ok: true };
 });
 
 // Dediziertes Login-Fenster

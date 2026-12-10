@@ -114,8 +114,8 @@
     .topbar-group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
     .url-bar {
       flex: 1;
-      min-width: 110px;
-      max-width: 380px;
+      min-width: 100px;
+      max-width: 340px;
       background: var(--bg);
       border: 1px solid var(--border);
       color: var(--muted);
@@ -200,9 +200,10 @@
       cursor: pointer;
       transition: 0.12s;
     }
-    .btn:hover { background: #31384f; }
+    .btn:hover:not(:disabled) { background: #31384f; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
     .btn-green { background: rgba(16, 185, 129, 0.18); border-color: var(--green); color: #6ee7b7; font-weight: 600; }
     .btn-warn { background: rgba(245, 158, 11, 0.16); border-color: var(--warn); color: #fcd34d; }
     .btn-danger { background: rgba(239, 68, 68, 0.16); border-color: var(--danger); color: #fca5a5; }
@@ -304,7 +305,7 @@
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.72);
+      background: rgba(0, 0, 0, 0.76);
       display: none;
       align-items: center;
       justify-content: center;
@@ -322,6 +323,11 @@
       flex-direction: column;
       overflow: hidden;
     }
+    .modal.modal-wide {
+      width: 1180px;
+      max-width: 96vw;
+      height: 88vh;
+    }
     .modal-head {
       padding: 12px 16px;
       border-bottom: 1px solid var(--border);
@@ -336,6 +342,8 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
+      flex: 1;
+      min-height: 0;
     }
     .archive-viewer {
       background: var(--bg);
@@ -350,6 +358,132 @@
       overflow-y: auto;
       user-select: text;
     }
+
+    /* ================= CROSS-CHECK DELTA UI ================= */
+    .cc-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 8px;
+      align-items: end;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px;
+    }
+    .cc-label {
+      display: block;
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .cc-status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #121520;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 10px;
+      font-size: 12px;
+      color: #a5b4fc;
+    }
+    .cc-split {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      min-height: 0;
+    }
+    .cc-pane {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .cc-pane-head {
+      padding: 8px 10px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .cc-pane-body {
+      padding: 10px;
+      overflow-y: auto;
+      flex: 1;
+      font-size: 12.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      user-select: text;
+    }
+    mark.diff-hl {
+      padding: 1px 4px;
+      border-radius: 4px;
+      color: #fff;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    mark.diff-hl.sev-critical {
+      background: rgba(239, 68, 68, 0.34);
+      border-bottom: 2px solid #ef4444;
+    }
+    mark.diff-hl.sev-warning {
+      background: rgba(245, 158, 11, 0.30);
+      border-bottom: 2px solid #f59e0b;
+    }
+    mark.diff-hl.sev-note {
+      background: rgba(99, 102, 241, 0.32);
+      border-bottom: 2px solid #818cf8;
+    }
+    mark.diff-hl.pulse {
+      outline: 2px solid #fff;
+      box-shadow: 0 0 10px rgba(255, 255, 255, 0.65);
+    }
+    .finding-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: 8px;
+      padding: 9px 10px;
+      margin-bottom: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      white-space: normal;
+    }
+    .finding-card.sev-critical { border-left-color: #ef4444; }
+    .finding-card.sev-warning { border-left-color: #f59e0b; }
+    .finding-card.sev-note { border-left-color: #6366f1; }
+    .sev-pill {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .sev-pill.sev-critical { background: rgba(239, 68, 68, 0.22); color: #fca5a5; }
+    .sev-pill.sev-warning { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+    .sev-pill.sev-note { background: rgba(99, 102, 241, 0.22); color: #a5b4fc; }
+    .finding-quote {
+      font-family: Consolas, monospace;
+      font-size: 11px;
+      background: #0b0d12;
+      padding: 5px 7px;
+      border-radius: 5px;
+      color: #cbd5e1;
+      border: 1px solid #222738;
+    }
+    .finding-issue { font-size: 12px; color: #fff; font-weight: 600; }
+    .finding-fix { font-size: 11.5px; color: #6ee7b7; }
 
     .toast {
       position: fixed;
@@ -383,7 +517,7 @@
     <aside class="sidebar">
       <div class="brand">
         <span>⚡ AI Hub</span>
-        <span class="badge" id="verBadge">v3.0.4</span>
+        <span class="badge" id="verBadge">v3.0.5</span>
       </div>
       <div id="aiNav"></div>
       <div class="sidebar-footer">
@@ -406,9 +540,9 @@
           <button class="btn btn-small" id="btnReload" title="Neu laden">↺</button>
           <button class="btn btn-small" id="btnHome" title="Direkt zur KI-Startseite springen">🏠</button>
           <button class="btn btn-small" id="btnLoginWin" title="Separates Login-Fenster für aktuelle KI öffnen">🔑</button>
-          <button class="btn btn-small" id="btnPopout" title="Aktive KI als echtes Top-Level-Fenster öffnen (umgeht Webview-Probleme wie Gemini 1211)">🪟</button>
-          <button class="btn btn-small" id="btnCleanCache" title="Cache & Service Worker dieser KI leeren (behebt hängende Sessions ohne Logout)">🧹</button>
-          <button class="btn btn-small" id="btnDevTools" title="DevTools (Netzwerk/Konsole) für aktive KI öffnen (F12)">🛠️</button>
+          <button class="btn btn-small" id="btnPopout" title="Aktive KI als echtes Top-Level-Fenster öffnen">🪟</button>
+          <button class="btn btn-small" id="btnCleanCache" title="Cache & Service Worker dieser KI leeren (ohne Logout)">🧹</button>
+          <button class="btn btn-small" id="btnDevTools" title="DevTools (Netzwerk/Konsole) öffnen (F12)">🛠️</button>
         </div>
         <input type="text" id="urlBar" class="url-bar" placeholder="https://..." title="Aktuelle URL (Enter zum Aufrufen)" />
         <div class="topbar-group">
@@ -416,10 +550,11 @@
           <button class="btn btn-small" id="btnZoomReset" title="100%">100%</button>
           <button class="btn btn-small" id="btnZoomIn" title="Vergrößern">A+</button>
           <button class="btn btn-small" id="btnMute" title="Stumm schalten">🔊</button>
+          <button class="btn btn-small btn-warn" id="btnCrossCheckTop" title="Letzte Antwort (oder markierten Text) automatisiert durch zweite KI prüfen">⚖️ Cross-Check</button>
           <button class="btn btn-small btn-primary" id="btnScreenshotTop" title="Bildschirmbereich direkt in aktive KI einfügen (Strg+Shift+S)">📸</button>
           <button class="btn btn-small btn-green" id="btnArchiveTop" title="Aktuellen Chat im lokalen Sucharchiv speichern">💾</button>
           <button class="btn btn-small" id="btnCopyLast" title="Letzte Antwort kopieren">📋</button>
-          <button class="btn btn-small btn-warn" id="btnScrubClip" title="E-Mails, IBANs, API-Keys & Tracking-Zeichen aus Zwischenablage entfernen">🛡️</button>
+          <button class="btn btn-small" id="btnScrubClip" title="E-Mails, IBANs, API-Keys & Tracking-Zeichen aus Zwischenablage entfernen">🛡️</button>
         </div>
       </div>
       <div class="webviews-stage" id="stage"></div>
@@ -436,6 +571,14 @@
 
       <div class="tab-pane active" id="tab-handoff">
         <div class="card">
+          <h3>⚖️ Automatisierter Cross-Check (Delta-UI)</h3>
+          <div style="font-size:11px;color:var(--muted);">
+            Übergibt Frage + Antwort von Modell A an Modell B und filtert ausschließlich echte Fehler, Widersprüche & Lücken heraus.
+          </div>
+          <button class="btn btn-warn" id="btnCrossCheckHandoff">⚖️ Aktive Antwort prüfen (Cross-Check)</button>
+        </div>
+
+        <div class="card">
           <h3>🔄 1-Click Handoff</h3>
           <button class="btn btn-primary" id="btnRequestSummary">1. Handoff-Summary anfordern</button>
           <div class="row">
@@ -443,7 +586,7 @@
             <select id="handoffTarget"></select>
           </div>
           <button class="btn" id="btnSendHandoff">2. Antwort → Ziel-KI übergeben</button>
-          <button class="btn" id="btnSecondOpinion">🧐 Second Opinion (kritisch prüfen)</button>
+          <button class="btn" id="btnSecondOpinion">🧐 Second Opinion (frei im Chat)</button>
           <button class="btn" id="btnSynthesize">🧠 Synthese (Split-KIs → Ziel-KI)</button>
         </div>
 
@@ -550,6 +693,72 @@
     <button class="btn btn-primary" id="btnBroadcast">➤ Senden</button>
   </div>
 
+  <!-- MODAL: AUTOMATISIERTER CROSS-CHECK & DELTA-ANSICHT -->
+  <div class="modal-backdrop" id="crossCheckModal">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <span id="ccModalTitle">⚖️ Cross-Check Delta-Prüfung</span>
+        <button class="btn btn-small" id="btnCloseCCModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="cc-controls">
+          <div>
+            <span class="cc-label">Zielmodell B (Prüfer)</span>
+            <select id="ccTargetModel"></select>
+          </div>
+          <div>
+            <span class="cc-label">Prüfmodus</span>
+            <select id="ccModeSelect">
+              <option value="factcheck">🔍 Faktencheck (Zahlen, Aktualität, Belege)</option>
+              <option value="codereview">💻 Code-Review (Bugs, Race Conditions, Security, Imports)</option>
+              <option value="logic">🧠 Logik & Blindspots (Widersprüche, Annahmen, Gegenargumente)</option>
+            </select>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" id="btnStartCC">▶ Prüfung starten</button>
+            <button class="btn btn-danger" id="btnCancelCC" style="display:none;">⏹ Abbrechen</button>
+          </div>
+        </div>
+
+        <details style="background:var(--bg);border:1px solid var(--border);border-radius:7px;padding:6px 10px;">
+          <summary style="font-size:11px;color:var(--muted);cursor:pointer;">Originalfrage & Quelltext von Modell A anzeigen / anpassen</summary>
+          <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+            <input type="text" id="ccQuestionInput" placeholder="Originalfrage an Modell A (wird automatisch erkannt, falls im Chat sichtbar)..." />
+            <textarea id="ccSourceText" rows="4" placeholder="Antwort von Modell A..."></textarea>
+          </div>
+        </details>
+
+        <div class="cc-status-bar">
+          <span id="ccStatusText">Bereit. Wähle Zielmodell B und Prüfmodus, dann klicke „Prüfung starten“.</span>
+          <span id="ccStatsPill" class="meta-pill"></span>
+        </div>
+
+        <div class="cc-split">
+          <div class="cc-pane">
+            <div class="cc-pane-head">
+              <span id="ccLeftHeader">Antwort A (Markierte Problemstellen)</span>
+              <span style="font-size:10px;color:var(--muted);">Klick auf Befund rechts springt zur Stelle</span>
+            </div>
+            <div class="cc-pane-body" id="ccLeftBody"></div>
+          </div>
+
+          <div class="cc-pane">
+            <div class="cc-pane-head">
+              <span id="ccRightHeader">Delta-Befunde von Modell B</span>
+              <div class="row">
+                <button class="btn btn-small btn-green" id="btnCopyCorrectedSummary" disabled>📋 Als korrigierte Zusammenfassung kopieren</button>
+              </div>
+            </div>
+            <div class="cc-pane-body" id="ccRightBody">
+              <span style="color:var(--muted);font-size:12px;">Hier erscheinen ausschließlich echte Fehler, Widersprüche und Lücken – sortiert nach Schweregrad.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ARCHIV-VORSCHAU -->
   <div class="modal-backdrop" id="archiveModal">
     <div class="modal">
       <div class="modal-head">
@@ -560,6 +769,7 @@
         <div id="archiveModalMeta" style="font-size:11px;color:var(--muted);"></div>
         <div class="archive-viewer" id="archiveModalBody"></div>
         <div class="row" style="flex-wrap:wrap;">
+          <button class="btn btn-warn" id="btnArchiveModalCrossCheck">⚖️ Cross-Check starten</button>
           <button class="btn btn-primary" id="btnArchiveModalHandoff">🔄 In aktive KI übergeben</button>
           <button class="btn" id="btnArchiveModalCopy">📋 Kopieren</button>
           <button class="btn" id="btnArchiveModalBridge">📁 In Bridge-Ablage kopieren</button>
@@ -569,6 +779,7 @@
     </div>
   </div>
 
+  <!-- MODAL: EINSTELLUNGEN, PROVIDER-MANAGER & BACKUP -->
   <div class="modal-backdrop" id="settingsModal">
     <div class="modal">
       <div class="modal-head">

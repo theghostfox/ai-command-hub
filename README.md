@@ -1,9 +1,9 @@
 # ⚡ AI Command Hub (Windows)
 
-Bündelt ChatGPT, Claude, Gemini, Grok / Grok (X) sowie eigene Web-KIs in einer lokalen Desktop-App mit 1-Click Handoff, Screenshot-to-AI, durchsuchbarem Chat-Archiv und Auto-Updater.
+Bündelt ChatGPT, Claude, Gemini, Grok / Grok (X) sowie eigene Web-KIs in einer lokalen Desktop-App mit automatisiertem Cross-Check-Workflow (Delta-UI), Screenshot-to-AI, durchsuchbarem Chat-Archiv und Auto-Updater.
 
-## Änderungen in v3.0.4 (Gemini-1211-Tiefenfix)
-- **Kein Header-Eingriff im Normalbetrieb + Storage-Access erlaubt:** Erlaubt `storage-access` & `top-level-storage-access` (für Google-Subdomains/WAA) und lässt alle HTTP-Header außerhalb des temporären Login-Fensters zu 100 % unverändert.
-- **Vertrauenswürdige Eingaben (`isTrusted: true`):** Multi-Send, Handoff und Prompt-Vorlagen nutzen jetzt natives Chromium `insertText` und echte OS-Mausklicks/Tastendrücke (`sendInputEvent`) statt synthetischem `btn.click()`, damit BotGuard/Integritätsprüfungen nicht anschlagen.
-- **Cache/SW-Leerung (`🧹`) & Einzel-Session-Reset (`🔄`):** Bereinigt hängen gebliebene Service Worker, IndexedDB & BotGuard-Tokens aus früheren Versionen gezielt für eine KI, ohne andere Logins zu verlieren.
-- **Pop-out-Fenster (`🪟`) & DevTools (`🛠️` / `F12`):** Öffnet jede KI bei Bedarf in einem echten Top-Level-`BrowserWindow` (umgeht `<webview>`-GuestView-Einschränkungen) mit derselben Session.
+## Neu in v3.0.5: Automatisierter Cross-Check-Workflow (Delta-Ansicht)
+- **⚖️ Cross-Check an jeder Antwort:** Direkt in der Topbar, im Handoff-Tab, auf jeder Karte im Chat-Archiv sowie in der Archiv-Vorschau.
+- **3 Prüfmodi:** `Faktencheck`, `Code-Review` und `Logik & Blindspots` mit deterministischem JSON-Schema (`severity`, `original_excerpt`, `issue`, `correction`) bzw. `NO_SIGNIFICANT_DIFF`.
+- **Zuverlässiges Streaming-Tracking:** `MutationObserver` + Stop-Button-Erkennung + 2,2-s-Stabilitäts-Timeout im Ziel-Webview, Abbruch-Button (`crosscheck:cancel`), Doppel-Run-Sperre und Fallback-Anzeige bei unstrukturiertem Output.
+- **Split-Delta-UI:** Links Antwort A mit farbig hervorgehobenen Textstellen, rechts ausschließlich die gefilterten Befunde nach Schweregrad sortiert inkl. **„Als korrigierte Zusammenfassung kopieren“**.

@@ -9,6 +9,21 @@ const currentUrls = {};
 const zoomLevels = {};
 const muteState = {};
 
+// Cross-Check State
+let ccState = {
+  running: false,
+  runId: null,
+  sourceProviderId: 'chatgpt',
+  sourceProviderName: 'ChatGPT',
+  targetProviderName: 'Claude',
+  mode: 'factcheck',
+  question: '',
+  answerA: '',
+  findings: [],
+  rawOutput: '',
+  noSignificantDiff: false
+};
+
 const $ = (id) => document.getElementById(id);
 
 function escapeHtml(str = '') {
@@ -89,6 +104,12 @@ async function boot() {
 
   window.aiHub.onFilesChanged(() => refreshFileList());
 
+  window.aiHub.onCrossCheckProgress(({ runId, message }) => {
+    if (ccState.running && ccState.runId === runId) {
+      $('ccStatusText').textContent = message;
+    }
+  });
+
   window.aiHub.onQuickPaste(async () => {
     const clip = await window.aiHub.readClipboard();
     if (!clip) return;
@@ -146,11 +167,13 @@ function syncProvidersUI() {
   const nav = $('aiNav');
   const stage = $('stage');
   const targetSelect = $('handoffTarget');
+  const ccTargetSelect = $('ccTargetModel');
   const archiveFilter = $('archiveFilterProvider');
   const broadcastWrap = $('broadcastTargets');
 
   const enabledProviders = getEnabledProviders();
   const prevTarget = targetSelect.value;
+  const prevCCTarget = ccTargetSelect.value;
   const prevArchiveFilter = archiveFilter.value;
   const prevChecked = new Set(
     Array.from(broadcastWrap.querySelectorAll('input:checked')).map((el) => el.value)
@@ -158,6 +181,7 @@ function syncProvidersUI() {
 
   nav.innerHTML = '';
   targetSelect.innerHTML = '';
+  ccTargetSelect.innerHTML = '';
   archiveFilter.innerHTML = '<option value="all">Alle KIs</option>';
   broadcastWrap.innerHTML = '';
 
@@ -277,6 +301,11 @@ function syncProvidersUI() {
     opt.textContent = p.name;
     targetSelect.appendChild(opt);
 
+    const ccOpt = document.createElement('option');
+    ccOpt.value = p.id;
+    ccOpt.textContent = p.name;
+    ccTargetSelect.appendChild(ccOpt);
+
     if (p.id !== 'grokx') {
       const lbl = document.createElement('label');
       const isChecked = prevChecked.size > 0
@@ -288,6 +317,7 @@ function syncProvidersUI() {
   });
 
   if (prevTarget && enabledIds.has(prevTarget)) targetSelect.value = prevTarget;
+  if (prevCCTarget && enabledIds.has(prevCCTarget)) ccTargetSelect.value = prevCCTarget;
   if (prevArchiveFilter) archiveFilter.value = prevArchiveFilter;
   renderLayout();
 }
@@ -321,7 +351,500 @@ function renderLayout() {
   }
 }
 
-// ================= NATIVES, VERTRAUENSWUERDIGES EINFUEGEN & SENDEN (isTrusted: true) =================
+// ================= AUTOMATISIERTER CROSS-CHECK-WORKFLOW =================
+const CROSSCHECK_MODES = {
+  factcheck: {
+    label: 'Faktencheck',
+    focus: 'Prüfe ausschließlich auf sachliche Fehler, falsche Zahlen/Daten, veraltete Informationen (Stand 2026) und unbelegte oder halluzinierte Behauptungen.'
+  },
+  codereview: {
+    label: 'Code-Review',
+    focus: 'Prüfe ausschließlich auf echte Bugs, Race Conditions, Sicherheitslücken, unbehandelte Edge-Cases, falsche APIs und fehlende Imports/Dependencies.'
+  },
+  logic: {
+    label: 'Logik & Blindspots',
+    focus: 'Prüfe ausschließlich auf innere Widersprüche, Fehlschlüsse, übersehene Gegenargumente, versteckte Annahmen und kritische Lücken in der Argumentation.'
+  }
+};
+
+function buildCrossCheckPrompt({ mode, sourceName, question, answerA }) {
+  const modeSpec = CROSSCHECK_MODES[mode] || CROSSCHECK_MODES.factcheck;
+  return `Du bist ein strenger, unbestechlicher Qualitätsprüfer im Modus "${modeSpec.label}".
+${modeSpec.focus}
+
+REGELN (STRIKT EINHALTEN):
+1. KEIN Lob, KEINE Einleitung, KEINE Wiederholung identischer oder korrekter Aussagen.
+2. Melde NUR echte Fehler, Widersprüche, Sicherheits-/Logikprobleme oder gravierende Lücken.
+3. Wenn KEINE relevanten Mängel vorliegen, gib EXAKT dieses Token aus und sonst nichts:
+NO_SIGNIFICANT_DIFF
+4. Wenn Mängel vorliegen, antworte AUSSCHLIESSLICH mit gültigem JSON exakt zwischen diesen beiden Markern (kein Markdown-Text außerhalb):
+
+<<<CROSSCHECK_JSON>>>
+{
+  "status": "DIFF_FOUND",
+  "findings": [
+    {
+      "severity": "critical",
+      "original_excerpt": "Exaktes, kurzes wörtliches Zitat aus Antwort A (max. 180 Zeichen)",
+      "issue": "Konkrete Beschreibung des Fehlers, Widerspruchs oder der Lücke",
+      "correction": "Präziser, direkt nutzbarer Korrekturvorschlag"
+    }
+  ]
+}
+<<<END_CROSSCHECK_JSON>>>
+
+Erlaubte Werte für "severity": "critical" | "warning" | "note".
+
+=== ORIGINALFRAGE AN ${sourceName.toUpperCase()} ===
+${question ? question.trim() : '(Nicht separat übermittelt – aus Kontext der Antwort ableiten)'}
+
+=== ANTWORT VON MODELL A (${sourceName.toUpperCase()}) ===
+${answerA.trim()}`;
+}
+
+function parseCrossCheckResponse(rawText) {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) {
+    return { kind: 'fallback', reason: 'Leere Antwort von Modell B.', raw: '' };
+  }
+
+  // 1. Explizites NO_SIGNIFICANT_DIFF erkennen
+  if (/^NO_SIGNIFICANT_DIFF$/m.test(trimmed) || (trimmed.includes('NO_SIGNIFICANT_DIFF') && !trimmed.includes('"findings"'))) {
+    return { kind: 'clean', findings: [], raw: trimmed };
+  }
+
+  // 2. JSON-Kandidaten extrahieren (Marker -> Codefence -> äußere geschweifte Klammern)
+  let jsonCandidate = null;
+  const markerMatch = trimmed.match(/<<<CROSSCHECK_JSON>>>([\s\S]*?)<<<END_CROSSCHECK_JSON>>>/i);
+  if (markerMatch) {
+    jsonCandidate = markerMatch[1].trim();
+  } else {
+    const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenceMatch) {
+      jsonCandidate = fenceMatch[1].trim();
+    } else {
+      const firstBrace = trimmed.indexOf('{');
+      const lastBrace = trimmed.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        jsonCandidate = trimmed.slice(firstBrace, lastBrace + 1);
+      }
+    }
+  }
+
+  if (!jsonCandidate) {
+    return { kind: 'fallback', reason: 'Kein JSON-Block im Schema erkannt.', raw: trimmed };
+  }
+
+  try {
+    const parsed = JSON.parse(jsonCandidate);
+    if (parsed.status === 'NO_SIGNIFICANT_DIFF') {
+      return { kind: 'clean', findings: [], raw: trimmed };
+    }
+    const rawFindings = Array.isArray(parsed.findings) ? parsed.findings : [];
+    const sevWeight = { critical: 0, warning: 1, note: 2 };
+    const normalized = rawFindings
+      .filter((f) => f && (f.issue || f.correction))
+      .map((f) => {
+        const sev = ['critical', 'warning', 'note'].includes(String(f.severity || '').toLowerCase())
+          ? String(f.severity).toLowerCase()
+          : 'warning';
+        return {
+          severity: sev,
+          original_excerpt: String(f.original_excerpt || '').trim(),
+          issue: String(f.issue || '').trim(),
+          correction: String(f.correction || '').trim()
+        };
+      })
+      .sort((a, b) => sevWeight[a.severity] - sevWeight[b.severity]);
+
+    if (normalized.length === 0) {
+      return { kind: 'clean', findings: [], raw: trimmed };
+    }
+    return { kind: 'diff', findings: normalized, raw: trimmed };
+  } catch (err) {
+    return { kind: 'fallback', reason: `JSON-Parse-Fehler (${err.message})`, raw: trimmed };
+  }
+}
+
+function renderHighlightedAnswerA(answerText, findings) {
+  const container = $('ccLeftBody');
+  if (!answerText) {
+    container.innerHTML = '<span style="color:var(--muted);">Kein Quelltext vorhanden.</span>';
+    return;
+  }
+
+  // Alle nicht-überlappenden Treffer für original_excerpt im Quelltext finden
+  const ranges = [];
+  findings.forEach((f, idx) => {
+    const excerpt = f.original_excerpt;
+    if (!excerpt || excerpt.length < 4) return;
+    let pos = answerText.indexOf(excerpt);
+    if (pos === -1) {
+      pos = answerText.toLowerCase().indexOf(excerpt.toLowerCase());
+    }
+    if (pos !== -1) {
+      ranges.push({
+        start: pos,
+        end: pos + excerpt.length,
+        severity: f.severity,
+        findingIdx: idx
+      });
+    }
+  });
+
+  ranges.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+  const merged = [];
+  let cursor = 0;
+  for (const r of ranges) {
+    if (r.start >= cursor) {
+      merged.push(r);
+      cursor = r.end;
+    }
+  }
+
+  let html = '';
+  let last = 0;
+  for (const m of merged) {
+    html += escapeHtml(answerText.slice(last, m.start));
+    html += `<mark class="diff-hl sev-${m.severity}" id="cc-hl-${m.findingIdx}" data-finding="${m.findingIdx}" title="Befund #${m.findingIdx + 1} (${m.severity})">${escapeHtml(answerText.slice(m.start, m.end))}</mark>`;
+    last = m.end;
+  }
+  html += escapeHtml(answerText.slice(last));
+  container.innerHTML = html;
+}
+
+function renderDeltaFindings(parsed) {
+  const right = $('ccRightBody');
+  const copyBtn = $('btnCopyCorrectedSummary');
+  const stats = $('ccStatsPill');
+
+  if (parsed.kind === 'clean') {
+    ccState.findings = [];
+    ccState.noSignificantDiff = true;
+    copyBtn.disabled = false;
+    stats.textContent = '0 Mängel (NO_SIGNIFICANT_DIFF)';
+    renderHighlightedAnswerA(ccState.answerA, []);
+    right.innerHTML = `
+      <div style="background:rgba(16,185,129,0.14);border:1px solid var(--green);border-radius:8px;padding:12px;color:#6ee7b7;">
+        <strong>✅ Keine signifikanten Mängel gefunden (NO_SIGNIFICANT_DIFF)</strong><br/>
+        <span style="font-size:11.5px;color:var(--text);">Modell B hat im Modus „${escapeHtml(CROSSCHECK_MODES[ccState.mode]?.label || '')}“ keine relevanten Fehler, Widersprüche oder Lücken festgestellt.</span>
+      </div>
+    `;
+    return;
+  }
+
+  if (parsed.kind === 'fallback') {
+    ccState.findings = [];
+    ccState.noSignificantDiff = false;
+    copyBtn.disabled = !parsed.raw;
+    stats.textContent = 'Fallback-Ansicht (unstrukturiert)';
+    renderHighlightedAnswerA(ccState.answerA, []);
+    right.innerHTML = `
+      <div style="background:rgba(245,158,11,0.15);border:1px solid var(--warn);border-radius:8px;padding:9px;margin-bottom:8px;font-size:11.5px;color:#fcd34d;">
+        ⚠️ Modell B hat nicht im strikten JSON-Schema geantwortet (${escapeHtml(parsed.reason)}). Roh-Ausgabe wird angezeigt:
+      </div>
+      <div style="white-space:pre-wrap;font-size:12px;">${escapeHtml(parsed.raw)}</div>
+    `;
+    return;
+  }
+
+  // kind === 'diff'
+  ccState.findings = parsed.findings;
+  ccState.noSignificantDiff = false;
+  copyBtn.disabled = false;
+
+  const crit = parsed.findings.filter((f) => f.severity === 'critical').length;
+  const warn = parsed.findings.filter((f) => f.severity === 'warning').length;
+  const note = parsed.findings.filter((f) => f.severity === 'note').length;
+  stats.textContent = `${parsed.findings.length} Befunde (${crit} Critical · ${warn} Warning · ${note} Note)`;
+
+  renderHighlightedAnswerA(ccState.answerA, parsed.findings);
+
+  right.innerHTML = '';
+  parsed.findings.forEach((f, idx) => {
+    const card = document.createElement('div');
+    card.className = `finding-card sev-${f.severity}`;
+    card.innerHTML = `
+      <div class="row" style="justify-content:space-between;">
+        <span class="sev-pill sev-${f.severity}">#${idx + 1} · ${escapeHtml(f.severity)}</span>
+        ${f.original_excerpt ? '<span style="font-size:10px;color:var(--muted);cursor:pointer;">↗ Im Text markieren</span>' : ''}
+      </div>
+      ${f.original_excerpt ? `<div class="finding-quote">„${escapeHtml(f.original_excerpt)}“</div>` : ''}
+      <div class="finding-issue">Problem: ${escapeHtml(f.issue)}</div>
+      <div class="finding-fix">Korrektur: ${escapeHtml(f.correction)}</div>
+    `;
+
+    card.addEventListener('click', () => {
+      const mark = $(`cc-hl-${idx}`);
+      if (mark) {
+        mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        mark.classList.remove('pulse');
+        void mark.offsetWidth;
+        mark.classList.add('pulse');
+      }
+    });
+
+    right.appendChild(card);
+  });
+}
+
+async function openCrossCheckModal({ sourceProviderId, sourceProviderName, question, answerA }) {
+  if (ccState.running) {
+    $('crossCheckModal').classList.add('open');
+    return showToast('Ein Cross-Check läuft bereits.');
+  }
+
+  const enabled = getEnabledProviders();
+  const defaultTarget = enabled.find((p) => p.id !== sourceProviderId) || enabled[0];
+
+  ccState = {
+    running: false,
+    runId: null,
+    sourceProviderId: sourceProviderId || primaryId,
+    sourceProviderName: sourceProviderName || getProvider(primaryId)?.name || 'Modell A',
+    targetProviderName: defaultTarget?.name || 'Modell B',
+    mode: $('ccModeSelect').value || 'factcheck',
+    question: question || '',
+    answerA: answerA || '',
+    findings: [],
+    rawOutput: '',
+    noSignificantDiff: false
+  };
+
+  if (defaultTarget) $('ccTargetModel').value = defaultTarget.id;
+  $('ccModalTitle').textContent = `⚖️ Cross-Check: Antwort von ${ccState.sourceProviderName} prüfen`;
+  $('ccLeftHeader').textContent = `Antwort A (${ccState.sourceProviderName})`;
+  $('ccRightHeader').textContent = 'Delta-Befunde (nur Unterschiede & Fehler)';
+  $('ccQuestionInput').value = ccState.question;
+  $('ccSourceText').value = ccState.answerA;
+  $('ccStatusText').textContent = 'Bereit. Zielmodell B und Prüfmodus wählen, dann „Prüfung starten“.';
+  $('ccStatsPill').textContent = '';
+  $('btnCopyCorrectedSummary').disabled = true;
+  $('btnStartCC').disabled = false;
+  $('btnCancelCC').style.display = 'none';
+  $('ccRightBody').innerHTML = '<span style="color:var(--muted);font-size:12px;">Hier erscheinen ausschließlich echte Fehler, Widersprüche und Lücken – sortiert nach Schweregrad.</span>';
+  renderHighlightedAnswerA(ccState.answerA, []);
+
+  $('crossCheckModal').classList.add('open');
+}
+
+async function startCrossCheckRun() {
+  if (ccState.running) {
+    return showToast('Es läuft bereits ein Cross-Check.');
+  }
+
+  const targetId = $('ccTargetModel').value;
+  const targetProvider = getProvider(targetId);
+  const mode = $('ccModeSelect').value;
+  const question = $('ccQuestionInput').value.trim();
+  const answerA = $('ccSourceText').value.trim();
+
+  if (!answerA) return showToast('Keine Antwort A zum Prüfen vorhanden.');
+  if (!targetProvider || !webviews[targetId]) {
+    return showToast('Zielmodell B ist nicht geladen.');
+  }
+
+  const targetWcId = typeof webviews[targetId].getWebContentsId === 'function'
+    ? webviews[targetId].getWebContentsId()
+    : null;
+  if (!targetWcId) {
+    return showToast('Webview-ID von Zielmodell B noch nicht bereit (kurz Tab öffnen).');
+  }
+
+  const runId = `cc_${Date.now()}`;
+  ccState.running = true;
+  ccState.runId = runId;
+  ccState.mode = mode;
+  ccState.question = question;
+  ccState.answerA = answerA;
+  ccState.targetProviderName = targetProvider.name;
+
+  $('btnStartCC').disabled = true;
+  $('btnCancelCC').style.display = 'inline-block';
+  $('btnCopyCorrectedSummary').disabled = true;
+  $('ccRightHeader').textContent = `Delta-Befunde von ${targetProvider.name} (${CROSSCHECK_MODES[mode]?.label || mode})`;
+  $('ccRightBody').innerHTML = `<span style="color:#a5b4fc;font-size:12px;">⏳ Sende Prüfauftrag an ${escapeHtml(targetProvider.name)} und warte auf Streaming-Ende...</span>`;
+  renderHighlightedAnswerA(answerA, []);
+
+  // Ziel-Webview im Hintergrund oder Split-View aktivieren, damit React/Angular-Events normal feuern
+  if (!splitView && primaryId !== targetId) {
+    secondaryId = targetId;
+    splitView = true;
+    renderLayout();
+  }
+
+  const promptText = buildCrossCheckPrompt({
+    mode,
+    sourceName: ccState.sourceProviderName,
+    question,
+    answerA
+  });
+
+  const res = await window.aiHub.runCrossCheck({
+    runId,
+    targetWcId,
+    promptText
+  });
+
+  // Falls zwischenzeitlich abgebrochen oder durch neuen Run ersetzt
+  if (ccState.runId !== runId) return;
+
+  ccState.running = false;
+  $('btnStartCC').disabled = false;
+  $('btnCancelCC').style.display = 'none';
+
+  if (!res || !res.ok) {
+    $('ccStatusText').textContent = res?.aborted
+      ? '⏹ Prüfung abgebrochen.'
+      : `❌ Fehler: ${res?.reason || 'Unbekannter Fehler'}`;
+    if (!res?.aborted) {
+      $('ccRightBody').innerHTML = `<div style="color:#fca5a5;font-size:12px;">${escapeHtml(res?.reason || 'Cross-Check fehlgeschlagen.')}</div>`;
+    }
+    return;
+  }
+
+  ccState.rawOutput = res.rawText;
+  $('ccStatusText').textContent = res.timedOut
+    ? '⚠️ Zeitlimit erreicht – Teilantwort von Modell B ausgewertet.'
+    : `✅ Prüfung durch ${targetProvider.name} abgeschlossen.`;
+
+  const parsed = parseCrossCheckResponse(res.rawText);
+  renderDeltaFindings(parsed);
+}
+
+async function cancelCrossCheckRun() {
+  if (!ccState.running) return;
+  const id = ccState.runId;
+  ccState.running = false;
+  $('btnStartCC').disabled = false;
+  $('btnCancelCC').style.display = 'none';
+  $('ccStatusText').textContent = '⏹ Breche laufende Prüfung ab...';
+  await window.aiHub.cancelCrossCheck(id);
+  $('ccStatusText').textContent = '⏹ Prüfung abgebrochen.';
+}
+
+$('btnStartCC').addEventListener('click', startCrossCheckRun);
+$('btnCancelCC').addEventListener('click', cancelCrossCheckRun);
+$('btnCloseCCModal').addEventListener('click', async () => {
+  if (ccState.running) await cancelCrossCheckRun();
+  $('crossCheckModal').classList.remove('open');
+});
+$('crossCheckModal').addEventListener('click', async (e) => {
+  if (e.target.id === 'crossCheckModal') {
+    if (ccState.running) await cancelCrossCheckRun();
+    $('crossCheckModal').classList.remove('open');
+  }
+});
+
+$('btnCopyCorrectedSummary').addEventListener('click', async () => {
+  if (ccState.noSignificantDiff) {
+    const out = `[Verifiziert durch ${ccState.targetProviderName} (${CROSSCHECK_MODES[ccState.mode]?.label}) – Keine Mängel]\n\n${ccState.answerA}`;
+    await window.aiHub.writeClipboard(out);
+    return showToast('Verifizierte Antwort in Zwischenablage kopiert');
+  }
+
+  if (ccState.findings.length > 0) {
+    // Versucht exakte Textstellen direkt zu ersetzen + listet alle Korrekturen sauber auf
+    let patched = ccState.answerA;
+    for (const f of ccState.findings) {
+      if (f.original_excerpt && f.correction && patched.includes(f.original_excerpt)) {
+        patched = patched.replace(f.original_excerpt, f.correction);
+      }
+    }
+    const deltaList = ccState.findings
+      .map((f, i) => `${i + 1}. [${f.severity.toUpperCase()}] ${f.issue}\n   → Korrektur: ${f.correction}`)
+      .join('\n');
+
+    const summary = `### Korrigierte Fassung (Cross-Check: ${ccState.sourceProviderName} geprüft durch ${ccState.targetProviderName})\n\n${patched}\n\n---\n### Behobene Befunde (${CROSSCHECK_MODES[ccState.mode]?.label})\n${deltaList}`;
+    await window.aiHub.writeClipboard(summary);
+    return showToast('Korrigierte Zusammenfassung + Delta-Liste kopiert');
+  }
+
+  if (ccState.rawOutput) {
+    await window.aiHub.writeClipboard(ccState.rawOutput);
+    showToast('Prüfbericht kopiert');
+  }
+});
+
+// Extrahiert die letzte Frage + Antwort aus dem aktiven Live-Chat für Cross-Check
+async function extractLastTurnPairFromAI(providerId) {
+  const wv = webviews[providerId];
+  if (!wv) return { question: '', answer: '' };
+
+  const selected = await wv.executeJavaScript(`window.getSelection()?.toString()?.trim() || ''`, true).catch(() => '');
+  if (selected && selected.length > 10) {
+    return { question: '', answer: selected };
+  }
+
+  const pair = await wv.executeJavaScript(`
+    (function() {
+      // ChatGPT
+      const gptAll = Array.from(document.querySelectorAll('[data-message-author-role]'));
+      if (gptAll.length > 0) {
+        let answer = '', question = '';
+        for (let i = gptAll.length - 1; i >= 0; i--) {
+          const role = gptAll[i].getAttribute('data-message-author-role');
+          const txt = (gptAll[i].innerText || '').trim();
+          if (!answer && role === 'assistant' && txt) { answer = txt; continue; }
+          if (answer && role === 'user' && txt) { question = txt; break; }
+        }
+        if (answer) return { question, answer };
+      }
+
+      // Gemini
+      const gemAll = Array.from(document.querySelectorAll('user-query, model-response'));
+      if (gemAll.length > 0) {
+        let answer = '', question = '';
+        for (let i = gemAll.length - 1; i >= 0; i--) {
+          const tag = gemAll[i].tagName.toLowerCase();
+          const txt = (gemAll[i].innerText || '').trim();
+          if (!answer && tag === 'model-response' && txt) { answer = txt; continue; }
+          if (answer && tag === 'user-query' && txt) { question = txt; break; }
+        }
+        if (answer) return { question, answer };
+      }
+
+      // Claude
+      const claudeAll = Array.from(document.querySelectorAll('[data-testid="user-message"], .font-claude-response, .font-claude-message'));
+      if (claudeAll.length > 0) {
+        let answer = '', question = '';
+        for (let i = claudeAll.length - 1; i >= 0; i--) {
+          const isUser = claudeAll[i].getAttribute('data-testid') === 'user-message';
+          const txt = (claudeAll[i].innerText || '').trim();
+          if (!answer && !isUser && txt) { answer = txt; continue; }
+          if (answer && isUser && txt) { question = txt; break; }
+        }
+        if (answer) return { question, answer };
+      }
+
+      return null;
+    })();
+  `, true).catch(() => null);
+
+  if (pair && pair.answer) return pair;
+
+  const fallbackAnswer = await extractTextFromAI(providerId);
+  return { question: '', answer: fallbackAnswer || '' };
+}
+
+async function triggerLiveCrossCheck() {
+  const prov = getProvider(primaryId);
+  const { question, answer } = await extractLastTurnPairFromAI(primaryId);
+  if (!answer) {
+    return showToast('Keine Antwort zum Prüfen gefunden (alternativ Text markieren).');
+  }
+  openCrossCheckModal({
+    sourceProviderId: prov.id,
+    sourceProviderName: prov.name,
+    question,
+    answerA: answer
+  });
+}
+
+$('btnCrossCheckTop').addEventListener('click', triggerLiveCrossCheck);
+$('btnCrossCheckHandoff').addEventListener('click', triggerLiveCrossCheck);
+
+// ================= NATIVES, VERTRAUENSWUERDIGES EINFUEGEN & SENDEN =================
 async function pasteClipboardImageIntoAI(providerId) {
   const wv = webviews[providerId];
   if (!wv) return false;
@@ -371,7 +894,6 @@ async function injectPromptIntoAI(providerId, text, autoSubmit = false) {
   const btnSels = config.selectors.submitButtons;
 
   try {
-    // 1. Eingabefeld im Webview lokalisieren, fokussieren & leeren
     const prep = await wv.executeJavaScript(`
       (function(inputSelectors) {
         let input = null;
@@ -404,12 +926,10 @@ async function injectPromptIntoAI(providerId, text, autoSubmit = false) {
     const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : null;
     if (!wcId) return { ok: false, reason: 'Webview-ID nicht verfügbar' };
 
-    // 2. Natives insertText ueber Chromium-Main-Prozess (isTrusted: true!)
     wv.focus();
     const insRes = await window.aiHub.nativeInjectPrompt({ wcId, text, autoSubmit: false });
     if (!insRes.ok) return insRes;
 
-    // 3. Falls autoSubmit: Senden-Button-Koordinaten messen & echten OS-Mausklick senden (isTrusted: true!)
     if (autoSubmit) {
       await new Promise((r) => setTimeout(r, 260));
       const clickPoint = await wv.executeJavaScript(`
@@ -583,7 +1103,25 @@ function langToExt(lang) {
   return map[lang] || '.txt';
 }
 
-// ================= CHAT-ARCHIV LOGIK =================
+// ================= CHAT-ARCHIV LOGIK (MIT DIREKTEM CROSS-CHECK BUTTON) =================
+function extractLastPairFromMarkdown(md) {
+  const sections = (md || '').split(/\n---\n/);
+  let question = '';
+  let answer = '';
+  for (let i = sections.length - 1; i >= 0; i--) {
+    const s = sections[i].trim();
+    if (!answer && /^### (AI|Antwort|Verlauf)/i.test(s)) {
+      answer = s.replace(/^### [^\n]+\n+/, '').trim();
+      continue;
+    }
+    if (answer && /^### (User|Nachricht)/i.test(s)) {
+      question = s.replace(/^### [^\n]+\n+/, '').trim();
+      break;
+    }
+  }
+  return { question, answer: answer || (md || '').trim() };
+}
+
 async function archiveCurrentChat() {
   const provider = getProvider(primaryId);
   const extracted = await extractFullChatFromAI(primaryId);
@@ -633,13 +1171,26 @@ async function refreshArchiveList() {
       <div class="item-snippet">${escapeHtml(item.snippet)}</div>
       <div class="row" style="margin-top:2px;">
         <button class="btn btn-small btn-primary" data-view style="flex:1;">👁️ Öffnen</button>
-        <button class="btn btn-small" data-handoff title="Als Kontext in aktive KI einfügen">🔄 Handoff</button>
+        <button class="btn btn-small btn-warn" data-cc title="Diese Antwort gegen anderes Modell prüfen (Cross-Check)">⚖️ Prüfen</button>
+        <button class="btn btn-small" data-handoff title="Als Kontext in aktive KI einfügen">🔄</button>
         <button class="btn btn-small" data-bridge title="Als .md in Bridge-Ablage kopieren">📁</button>
         <button class="btn btn-small btn-danger" data-del title="Löschen">×</button>
       </div>
     `;
 
     card.querySelector('[data-view]').addEventListener('click', () => openArchivePreview(item.filePath));
+
+    card.querySelector('[data-cc]').addEventListener('click', async () => {
+      const full = await window.aiHub.readArchive(item.filePath);
+      if (!full) return;
+      const { question, answer } = extractLastPairFromMarkdown(full.body);
+      openCrossCheckModal({
+        sourceProviderId: full.providerId,
+        sourceProviderName: full.providerName,
+        question: question || full.title,
+        answerA: answer
+      });
+    });
 
     card.querySelector('[data-handoff]').addEventListener('click', async () => {
       const full = await window.aiHub.readArchive(item.filePath);
@@ -696,6 +1247,19 @@ $('archiveFilterProvider').addEventListener('change', refreshArchiveList);
 $('btnCloseArchiveModal').addEventListener('click', () => $('archiveModal').classList.remove('open'));
 $('archiveModal').addEventListener('click', (e) => {
   if (e.target.id === 'archiveModal') $('archiveModal').classList.remove('open');
+});
+$('btnArchiveModalCrossCheck').addEventListener('click', () => {
+  if (!currentPreviewArchive) return;
+  const full = currentPreviewArchive;
+  $('archiveModal').classList.remove('open');
+  const selected = window.getSelection()?.toString()?.trim();
+  const { question, answer } = extractLastPairFromMarkdown(full.body);
+  openCrossCheckModal({
+    sourceProviderId: full.providerId,
+    sourceProviderName: full.providerName,
+    question: question || full.title,
+    answerA: selected && selected.length > 10 ? selected : answer
+  });
 });
 $('btnArchiveModalCopy').addEventListener('click', async () => {
   if (!currentPreviewArchive) return;
